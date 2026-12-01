@@ -34,8 +34,7 @@ namespace meshoffsetting
 	{
 	public:
 		static constexpr int kBrickSize = 8;
-		static constexpr std::size_t kBrickNodeCount =
-			kBrickSize * kBrickSize * kBrickSize;
+		static constexpr std::size_t kBrickNodeCount = kBrickSize * kBrickSize * kBrickSize;
 
 		UniformGrid(const Box3m& box, const Scalarm& offset, int block_size = 8, const int count = 512);
 		~UniformGrid() = default;
@@ -49,6 +48,7 @@ namespace meshoffsetting
 		void ActivateNodeRange(const Point3i& min_node, const Point3i& max_node);
 		void DeactivateNodeRange(const Point3i& min_node, const Point3i& max_node);
 		bool TryGetNodeDistance(const Point3i& node, Scalarm& distance) const;
+		bool TryGetStoredNodeIndices(const Point3i& node, std::size_t& brick, std::size_t& local) const;
 		bool IsInside(const Point3i& node) const;
 
 		std::size_t StoredBrickCount() const;

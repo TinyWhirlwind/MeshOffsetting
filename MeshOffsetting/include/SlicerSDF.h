@@ -10,6 +10,8 @@
 
 #include "NarrowBandSDF.h"
 #include "Test/Test.h"
+
+#include <filesystem>
 namespace meshoffsetting
 {
 	struct SliceResult
@@ -32,6 +34,7 @@ namespace meshoffsetting
 
 		SliceResult SliceAtZ(Scalarm zi);
 		const std::vector<SliceResult>& GetLayers() const;
+		void SetSliceGridOutputDirectory(const std::filesystem::path& directory);
 
 
 		//测试
@@ -89,7 +92,7 @@ namespace meshoffsetting
 		bool IsCandidateCell(int x,int y,bool needs_upper,const LayerWorkspace& workspace) const;
 		bool EnsurePlaneNodeDistance(int x,int y,DistancePlane& plane) const;
 		std::size_t PlaneIndex(int x, int y) const;
-		SliceResult SliceAtZImpl(Scalarm zi, LayerWorkspace& workspace) const;
+		SliceResult SliceAtZImpl(Scalarm zi, LayerWorkspace& workspace, int layer = -1) const;
 		bool BuildPlaneField(Scalarm zi, LayerWorkspace& workspace) const;
 		bool FillPlaneNode(int x,int y,Scalarm weight,bool needs_upper,LayerWorkspace& workspace) const;
 		void ProcessCell(int x, int y, SliceResult& result, LayerWorkspace& workspace) const;

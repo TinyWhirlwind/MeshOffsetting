@@ -1,6 +1,7 @@
 #include "CMeshO.h"
 #include "Tolerance.h"
 #include "NarrowBandSDF.h"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -11,10 +12,12 @@ namespace meshoffsetting
         const CMeshO& mesh,
         const Scalarm offsetDistance,
         int nodeCount,
-        int blockWidth) :
+        int blockWidth,
+        bool storeClosestPoints) :
         _offset_distance(offsetDistance),
         _mesh(mesh),
-        _block_width(blockWidth)
+        _block_width(blockWidth),
+        _store_closest_points(storeClosestPoints)
     {
         if (nodeCount <= 3)
         {
@@ -43,6 +46,16 @@ namespace meshoffsetting
         _grid = UniformGrid(_mesh.bbox, _offset_distance, _block_width, nodeCount);
         _cell_width = _grid.GetCellWidth();
         Build();
+    }
+
+    const CMeshO& NarrowBandSDF::GetMesh() const
+    {
+        return _mesh;
+    }
+
+    Scalarm NarrowBandSDF::GetOffsetDistance() const
+    {
+        return _offset_distance;
     }
 
     Point3i NarrowBandSDF::GetGridSize() const
@@ -81,15 +94,19 @@ namespace meshoffsetting
             return false;
         }
 
-        return QuerySignedDistance(
-            _grid.NodePosition(node_id), signed_distance);
+        return QuerySignedDistance(_grid.NodePosition(node_id), signed_distance);
     }
 
-    bool NarrowBandSDF::QuerySignedDistance(
-        const Point3m& query_point,
-        Scalarm& signed_distance) const
+    bool NarrowBandSDF::QuerySignedDistance(const Point3m& query_point, Scalarm& signed_distance) const
     {
-        ClosestPointResult closest_point = _closest_point_query.QueryClosestPoint(query_point);
+        ClosestPointResult closest_point;
+        return QuerySignedDistance(query_point, signed_distance, closest_point);
+    }
+
+    bool NarrowBandSDF::QuerySignedDistance(const Point3m& query_point, Scalarm& signed_distance,
+                                            ClosestPointResult& closest_point) const
+    {
+        closest_point = _closest_point_query.QueryClosestPoint(query_point);
         bool is_valid = true;
         int sign = CheckSign(closest_point, query_point, is_valid);
         if (!is_valid || !std::isfinite(closest_point.unsigned_distance))
@@ -98,6 +115,35 @@ namespace meshoffsetting
         }
         signed_distance = sign * closest_point.unsigned_distance;
         return true;
+    }
+
+    const ClosestPointResult* NarrowBandSDF::FindStoredClosestPoint(const Point3i& node) const
+    {
+        std::size_t brick = 0;
+        std::size_t local = 0;
+        if (!_store_closest_points || !_grid.TryGetStoredNodeIndices(node, brick, local))
+        {
+            return nullptr;
+        }
+
+        const auto& entries = _closest_points_by_brick[brick];
+        const auto local_index = static_cast<int>(local);
+        // Results were stored in increasing local node index order.
+        const auto result = std::lower_bound(entries.begin(), entries.end(), local_index,
+            [](const StoredClosestPoint& entry, int target)
+            {
+                return entry.local_index < target;
+            });
+        if (result == entries.end() || result->local_index != local_index)
+        {
+            return nullptr;
+        }
+        return &result->result;
+    }
+
+    Point3m NarrowBandSDF::GridNodePosition(const Point3i& node) const
+    {
+        return _grid.NodePosition(node);
     }
 
     void NarrowBandSDF::AngleWeightedPseudoNormal(CVertexO* v, Point3m& normal) const
@@ -148,6 +194,13 @@ namespace meshoffsetting
             is_valid = false;
             return 0;
         }
+
+        // A point outside the input mesh bounds is exterior to the solid.
+        if (!_mesh.bbox.IsIn(center))
+        {
+            return 1;
+        }
+
         //Angle-weighted pseudonormal
         //根据查询点到网格的最近点，根据最近点的位置（点、边、面），采用三种法向，判断查询点在模型内部还是外部
         int sign = 0;
@@ -299,20 +352,42 @@ namespace meshoffsetting
 
     void NarrowBandSDF::ComputeRemainingNodeDistances()
     {
-        const std::ptrdiff_t brick_count = static_cast<std::ptrdiff_t>(_grid.StoredBrickCount());
+        const std::size_t stored_brick_count = _grid.StoredBrickCount();
+        if (_store_closest_points)
+        {
+            _closest_points_by_brick.resize(stored_brick_count);
+            // Each brick gets enough space for the nodes that still need a query.
+            for (std::size_t brick = 0; brick < stored_brick_count; ++brick)
+            {
+                std::size_t pending = 0;
+                for (std::size_t local = 0; local < UniformGrid::kBrickNodeCount; ++local)
+                {
+                    if (_grid.StoredNode(brick, local).state == GridNodeState::Unknown)
+                    {
+                        ++pending;
+                    }
+                }
+                _closest_points_by_brick[brick].resize(pending);
+            }
+        }
+
+        const auto brick_count = static_cast<std::ptrdiff_t>(stored_brick_count);
 
 #pragma omp parallel for schedule(guided, 1)
         for (std::ptrdiff_t brick_index = 0; brick_index < brick_count; ++brick_index)
         {
+            const auto brick = static_cast<std::size_t>(brick_index);
+            auto* closest_points = _store_closest_points ? &_closest_points_by_brick[brick] : nullptr;
+            std::size_t closest_point_count = 0;
             for (std::size_t local_index = 0; local_index < UniformGrid::kBrickNodeCount; ++local_index)
             {
-                Point3i node_id = _grid.StoredNodeCoord(static_cast<std::size_t>(brick_index), local_index);
+                Point3i node_id = _grid.StoredNodeCoord(brick, local_index);
                 if (!_grid.IsInside(node_id))
                 {
                     continue;
                 }
 
-                GridNode& cur_node = _grid.StoredNode(static_cast<std::size_t>(brick_index), local_index);
+                GridNode& cur_node = _grid.StoredNode(brick, local_index);
                 if (cur_node.state != GridNodeState::Unknown)
                 {
                     continue;
@@ -330,6 +405,15 @@ namespace meshoffsetting
 
                 cur_node.state = GridNodeState::NodeDistanceReady;
                 cur_node.signed_distance = sign * closest_point.unsigned_distance;
+                if (closest_points)
+                {
+                    (*closest_points)[closest_point_count++] = {
+                        static_cast<int>(local_index), closest_point};
+                }
+            }
+            if (closest_points)
+            {
+                closest_points->resize(closest_point_count);
             }
         }
     }

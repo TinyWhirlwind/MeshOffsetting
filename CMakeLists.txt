@@ -11,16 +11,19 @@ set(MESHOFFSET_SOURCES
 	MeshOffsetting/main.cpp
 	MeshOffsetting/src/SSVH.cpp
 	MeshOffsetting/src/FCPWClosestPointQuery.cpp
+	MeshOffsetting/src/DualContouring.cpp
+	MeshOffsetting/src/SurfaceReconstruction.cpp
 	MeshOffsetting/src/CMeshO.cpp
 	MeshOffsetting/src/UniformGrid.cpp
 	MeshOffsetting/src/NarrowBandSDF.cpp
 	MeshOffsetting/src/SlicerSDF.cpp
-	MeshOffsetting/Test/Test.cpp
 )
 
 set(MESHOFFSET_HEADERS
 	MeshOffsetting/include/SSVH.h
 	MeshOffsetting/include/FCPWClosestPointQuery.h
+	MeshOffsetting/include/DualContouring.h
+	MeshOffsetting/include/SurfaceReconstruction.h
 	MeshOffsetting/include/base_type.h
 	MeshOffsetting/include/CMeshO.h
 	MeshOffsetting/include/Tolerance.h
@@ -30,11 +33,15 @@ set(MESHOFFSET_HEADERS
 	MeshOffsetting/FCPW/FCPWPointTriangleDistance.h
 	MeshOffsetting/Test/Test.h
 )
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting/include/Hollowing.h")
+	list(APPEND MESHOFFSET_HEADERS MeshOffsetting/include/Hollowing.h)
+endif()
 
 add_executable(MeshOffset
 	${MESHOFFSET_SOURCES}
 	${MESHOFFSET_HEADERS}
 )
+set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT MeshOffset)
 
 source_group(
 	TREE "${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting"
@@ -51,10 +58,17 @@ target_include_directories(MeshOffset
 )
 
 target_compile_features(MeshOffset PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(MeshOffset PRIVATE /bigobj)
+endif()
+
 
 target_compile_definitions(MeshOffset
 	PRIVATE
 		MESHLAB_SCALAR=float
+)
+set_property(SOURCE MeshOffsetting/main.cpp PROPERTY COMPILE_DEFINITIONS
+	MESHOFFSET_MODEL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting/model"
 )
 
 set(VCGLIB_ROOT
@@ -161,6 +175,9 @@ target_link_libraries(MeshOffset
 )
 
 find_package(OpenMP QUIET)
+if(WIN32 AND NOT MSVC)
+	target_link_libraries(MeshOffset PRIVATE gdiplus)
+endif()
 if(OpenMP_CXX_FOUND)
 	target_link_libraries(MeshOffset PRIVATE OpenMP::OpenMP_CXX)
 endif()

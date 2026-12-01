@@ -168,8 +168,7 @@ namespace meshoffsetting
         _impl = std::move(new_impl);
     }
 
-    ClosestPointResult FCPWClosestPointQuery::QueryClosestPoint(
-        const Point3m& q) const
+    ClosestPointResult FCPWClosestPointQuery::QueryClosestPoint(const Point3m& q) const
     {
         ClosestPointResult result;
         if (Empty())
@@ -181,12 +180,10 @@ namespace meshoffsetting
             static_cast<float>(q.Z()));
         fcpw::Interaction<3> interaction;
 
-        const bool found =
-            _impl->scene.findClosestPoint(query_point, interaction);
+        const bool found = _impl->scene.findClosestPoint(query_point, interaction);
         if (!found ||
             interaction.primitiveIndex < 0 ||
-            interaction.primitiveIndex >=
-                static_cast<int>(_impl->primitive_to_face.size()) ||
+            interaction.primitiveIndex >= static_cast<int>(_impl->primitive_to_face.size()) ||
             !std::isfinite(interaction.d) ||
             !interaction.p.allFinite() ||
             !interaction.uv.allFinite())
@@ -194,16 +191,13 @@ namespace meshoffsetting
             return result;
         }
 
-        result.faceId =
-            _impl->primitive_to_face[interaction.primitiveIndex];
+        result.faceId = _impl->primitive_to_face[interaction.primitiveIndex];
         result.closest_point = Point3m(
             static_cast<Scalarm>(interaction.p[0]),
             static_cast<Scalarm>(interaction.p[1]),
             static_cast<Scalarm>(interaction.p[2]));
-        result.unsigned_distance =
-            static_cast<Scalarm>(interaction.d);
-        result.unsigned_distance_squared =
-            result.unsigned_distance * result.unsigned_distance;
+        result.unsigned_distance = static_cast<Scalarm>(interaction.d);
+        result.unsigned_distance_squared = result.unsigned_distance * result.unsigned_distance;
         result.feature = ClassifyFeature(interaction.uv);
         return result;
     }

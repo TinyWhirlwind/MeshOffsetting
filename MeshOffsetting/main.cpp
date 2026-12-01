@@ -51,11 +51,13 @@ int main()
     {
         std::cout << "没有自相交" << std::endl;
     }*/
-    Scalarm thickness = 0.02;
-    int n_layer = (mesh.bbox.max.Z() - mesh.bbox.min.Z())/ thickness;
+    Scalarm offset_dis = 0.;
+    Scalarm layer_thickness = 0.02;
+    int n_layer = (mesh.bbox.max.Z() - mesh.bbox.min.Z())/ layer_thickness;
     auto start_time = std::chrono::steady_clock::now();
-    SlicerSDF sdf(mesh, 0, 513);
-    sdf.StartSlicerAll(n_layer, thickness);
+    SlicerSDF sdf(mesh, offset_dis, 513);
+    sdf.SetSliceGridOutputDirectory("D:/AppData/MyProject/MeshOffsetting/MeshOffsetting/model/slice_grids");
+    sdf.StartSlicerAll(n_layer, layer_thickness);
     auto end_time = std::chrono::steady_clock::now();
     std::chrono::duration<double> elapsed_time = end_time - start_time;
     std::cout << "SDF and slicing time: "<< elapsed_time.count() << " seconds\n";

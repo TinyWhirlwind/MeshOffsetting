@@ -69,7 +69,8 @@ namespace meshoffsetting
 		explicit SSVH(const CMeshO& mesh);
 		SSVH() = default;
 		void Initialize(const CMeshO& mesh);
-
+		//近似距离Fast Marching Method 传播距离
+		//精确距离Angle Weighted Pseudonormal
 		ClosestPointResult QueryClosestPoint(const Point3m& q) const;
 		bool Empty() const;
 

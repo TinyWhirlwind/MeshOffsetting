@@ -49,7 +49,9 @@ namespace meshoffsetting
         Scalarm z = _bbox.min.Z() + (layer + 1.0) * layer_thickness;
 
         std::vector<SliceResult> results;
-        results.push_back(SliceAtZ(static_cast<Scalarm>(z)));
+        LayerWorkspace workspace;
+        InitializeWorkspace(workspace);
+        results.push_back(SliceAtZImpl(z, workspace, layer));
         _layers.swap(results);
     }
 
@@ -137,7 +139,7 @@ namespace meshoffsetting
                     try
                     {
                         results[layer] = SliceAtZImpl(
-                            slice_z_values[layer], workspace);
+                            slice_z_values[layer], workspace, layer);
                         layer_errors[layer] = workspace.error_nodes;
                     }
                     catch (...)
@@ -171,6 +173,11 @@ namespace meshoffsetting
     const std::vector<SliceResult>& SlicerSDF::GetLayers() const
     {
         return _layers;
+    }
+
+    void SlicerSDF::SetSliceGridOutputDirectory(const std::filesystem::path& directory)
+    {
+        _test.SetSliceGridOutputDirectory(directory);
     }
 
     /*const std::vector<Point3m>& SlicerSDF::GetErrorNode()
@@ -266,9 +273,8 @@ namespace meshoffsetting
             {
                 const std::size_t index = PlaneIndex(x, y);
                 Scalarm distance = 0;
-                if (_nsdf.TryGetNodeDistance(
-                        Point3i(x, y, z), distance) &&
-                    std::isfinite(distance))
+                if (_nsdf.TryGetNodeDistance(Point3i(x, y, z), distance) 
+                    &&std::isfinite(distance))
                 {
                     plane.values[index] = distance;
                     plane.states[index] =
@@ -344,17 +350,13 @@ namespace meshoffsetting
         {
             for (int dy = 0; dy <= 1; ++dy)
             {
-                const std::size_t index =
-                    PlaneIndex(x + dx, y + dy);
-                if (workspace.lower_plane.states[index] ==
-                    PlaneNodeState::NarrowBand)
+                const std::size_t index = PlaneIndex(x + dx, y + dy);
+                if (workspace.lower_plane.states[index] == PlaneNodeState::NarrowBand)
                 {
                     return true;
                 }
 
-                if (needs_upper &&
-                    workspace.upper_plane.states[index] ==
-                    PlaneNodeState::NarrowBand)
+                if (needs_upper && workspace.upper_plane.states[index] == PlaneNodeState::NarrowBand)
                 {
                     return true;
                 }
@@ -398,7 +400,8 @@ namespace meshoffsetting
 
     SliceResult SlicerSDF::SliceAtZImpl(
         Scalarm zi,
-        LayerWorkspace& workspace) const
+        LayerWorkspace& workspace,
+        int layer) const
     {
         SliceResult result;
         result.z = zi;
@@ -421,6 +424,34 @@ namespace meshoffsetting
             ProcessCell(x, y, result, workspace);
         }
         TraceContours(result, workspace);
+
+        if (_test.SliceGridOutputEnabled())
+        {
+            int lower_z = 0;
+            Scalarm weight = 0;
+            bool needs_upper = false;
+            if (ComputeSlicePosition(zi, lower_z, weight, needs_upper))
+            {
+                auto sample_node = [&](int x, int y, Scalarm& value)
+                {
+                    const std::size_t index = PlaneIndex(x, y);
+                    if (!workspace.plane_grid.valid[index])
+                    {
+                        if (!EnsurePlaneNodeDistance(x, y, workspace.lower_plane) ||
+                            (needs_upper && !EnsurePlaneNodeDistance(x, y, workspace.upper_plane)) ||
+                            !FillPlaneNode(x, y, weight, needs_upper, workspace))
+                        {
+                            return false;
+                        }
+                    }
+                    value = workspace.plane_grid.values[index];
+                    return std::isfinite(value);
+                };
+                _test.WriteSliceGridImage(
+                    layer, zi, _bbox.min, _cell_width, sample_node, workspace.contour_nodes,
+                    workspace.plane_grid.candidate_cell_indices);
+            }
+        }
         return result;
     }
 
@@ -435,22 +466,19 @@ namespace meshoffsetting
         int lower_z = 0;
         Scalarm weight = 0;
         bool needs_upper = false;
-        if (!ComputeSlicePosition(
-            zi, lower_z, weight, needs_upper))
+        if (!ComputeSlicePosition(zi, lower_z, weight, needs_upper))
         {
             return false;
         }
 
-        if (!PrepareDistancePlanes(
-                lower_z, needs_upper, workspace))
+        if (!PrepareDistancePlanes(lower_z, needs_upper, workspace))
         {
             return false;
         }
 
         PlaneField& field = workspace.plane_grid;
         // NarrowBand membership is stable: support queries do not add candidates.
-        if (field.candidate_lower_z != lower_z ||
-            field.candidate_needs_upper != needs_upper)
+        if (field.candidate_lower_z != lower_z || field.candidate_needs_upper != needs_upper)
         {
             field.candidate_cell_indices.clear();
             for (int x = 0; x + 1 < _size_x; ++x)
@@ -505,23 +533,19 @@ namespace meshoffsetting
             return false;
         }
 
-        Scalarm lower_distance =
-            workspace.lower_plane.values[index];
+        Scalarm lower_distance = workspace.lower_plane.values[index];
         Scalarm distance = lower_distance;
         if (needs_upper)
         {
-            PlaneNodeState upper_state =
-                workspace.upper_plane.states[index];
+            PlaneNodeState upper_state = workspace.upper_plane.states[index];
             if (upper_state != PlaneNodeState::NarrowBand &&
                 upper_state != PlaneNodeState::Support)
             {
                 return false;
             }
 
-            Scalarm upper_distance =
-                workspace.upper_plane.values[index];
-            distance = lower_distance * (Scalarm(1) - weight)
-                + upper_distance * weight;
+            Scalarm upper_distance = workspace.upper_plane.values[index];
+            distance = lower_distance * (Scalarm(1) - weight) + upper_distance * weight;
         }
 
         workspace.plane_grid.values[PlaneIndex(x, y)] = distance - _offset;

@@ -187,9 +187,28 @@ namespace meshoffsetting
 		}
 	}
 
-	bool UniformGrid::TryGetNodeDistance(
-		const Point3i& node,
-		Scalarm& distance) const
+	bool UniformGrid::TryGetNodeDistance(const Point3i& node, Scalarm& distance) const
+	{
+		std::size_t brick = 0;
+		std::size_t local = 0;
+		if (!TryGetStoredNodeIndices(node, brick, local))
+		{
+			return false;
+		}
+
+		const GridNode& stored_node = _bricks[brick].nodes[local];
+		if (stored_node.state != GridNodeState::NodeDistanceReady ||
+			!std::isfinite(stored_node.signed_distance))
+		{
+			return false;
+		}
+
+		distance = stored_node.signed_distance;
+		return true;
+	}
+
+	bool UniformGrid::TryGetStoredNodeIndices(
+		const Point3i& node, std::size_t& brick, std::size_t& local) const
 	{
 		if (!IsInside(node))
 		{
@@ -206,15 +225,8 @@ namespace meshoffsetting
 			return false;
 		}
 
-		const GridNode& stored_node =
-			_bricks[brick_index].nodes[LocalNodeIndex(node)];
-		if (stored_node.state != GridNodeState::NodeDistanceReady ||
-			!std::isfinite(stored_node.signed_distance))
-		{
-			return false;
-		}
-
-		distance = stored_node.signed_distance;
+		brick = static_cast<std::size_t>(brick_index);
+		local = LocalNodeIndex(node);
 		return true;
 	}
 
@@ -230,23 +242,17 @@ namespace meshoffsetting
 		return _bricks.size();
 	}
 
-	GridNode& UniformGrid::StoredNode(
-		std::size_t brick_index,
-		std::size_t local_index)
+	GridNode& UniformGrid::StoredNode(std::size_t brick_index, std::size_t local_index)
 	{
 		return _bricks[brick_index].nodes[local_index];
 	}
 
-	const GridNode& UniformGrid::StoredNode(
-		std::size_t brick_index,
-		std::size_t local_index) const
+	const GridNode& UniformGrid::StoredNode(std::size_t brick_index, std::size_t local_index) const
 	{
 		return _bricks[brick_index].nodes[local_index];
 	}
 
-	Point3i UniformGrid::StoredNodeCoord(
-		std::size_t brick_index,
-		std::size_t local_index) const
+	Point3i UniformGrid::StoredNodeCoord(std::size_t brick_index, std::size_t local_index) const
 	{
 		const Point3i& brick_coord = _bricks[brick_index].brick_coord;
 		int local_x = static_cast<int>(local_index % kBrickSize);

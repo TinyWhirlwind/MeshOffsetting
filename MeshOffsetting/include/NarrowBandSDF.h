@@ -10,6 +10,9 @@
 #include "CMeshO.h"
 #include "FCPWClosestPointQuery.h"
 #include "UniformGrid.h"
+
+#include <cmath>
+#include <vector>
 namespace meshoffsetting
 {
 
@@ -24,27 +27,41 @@ namespace meshoffsetting
             ClosestPointResult closestPointResult;
         };
 
+        struct StoredClosestPoint
+        {
+            int local_index;
+            ClosestPointResult result;
+        };
+
     public:
-        NarrowBandSDF(const CMeshO& mesh,const Scalarm offsetDistance, int nodeCount = 129, int blockWidth = 8);
+        NarrowBandSDF(
+            const CMeshO& mesh, Scalarm offsetDistance, int nodeCount = 129,
+            int blockWidth = 8, bool storeClosestPoints = false);
         ~NarrowBandSDF() = default;
         NarrowBandSDF(const NarrowBandSDF&) = delete;
         NarrowBandSDF& operator=(const NarrowBandSDF&) = delete;
         NarrowBandSDF(NarrowBandSDF&&) = delete;
         NarrowBandSDF& operator=(NarrowBandSDF&&) = delete;
 
+        const CMeshO& GetMesh() const;
+        Scalarm GetOffsetDistance() const;
         Point3i GetGridSize() const;
         Box3m GetGridBox() const;
         Scalarm GetCellWidth() const;
 
-        bool TryGetNodeDistance(
-            const Point3i& node_id,
-            Scalarm& signed_distance) const;
-        bool EvaluateNodeDistance(
-            const Point3i& node_id,
-            Scalarm& signed_distance) const;
-        bool QuerySignedDistance(
-            const Point3m& query_point,
-            Scalarm& signed_distance) const;
+        bool TryGetNodeDistance(const Point3i& node_id, Scalarm& signed_distance) const;
+        bool EvaluateNodeDistance(const Point3i& node_id, Scalarm& signed_distance) const;
+        bool QuerySignedDistance(const Point3m& query_point, Scalarm& signed_distance) const;
+        bool QuerySignedDistance(const Point3m& query_point, Scalarm& signed_distance,
+                                 ClosestPointResult& closest_point) const;
+        const ClosestPointResult* FindStoredClosestPoint(const Point3i& node) const;
+
+        template <class Visitor>
+        void ForEachStoredNodeDistance(Visitor&& visitor) const;
+        // Returns false when the closest-point cache was disabled at construction.
+        template <class Visitor>
+        bool ForEachStoredNodeWithClosestPoint(Visitor&& visitor) const;
+        Point3m GridNodePosition(const Point3i& node) const;
     private:
         void Build();
         void CreateBlocks();
@@ -66,11 +83,16 @@ namespace meshoffsetting
         CMeshO _mesh;
 
         const std::size_t _block_width = 0;
+        const bool _store_closest_points;
         Scalarm _block_circumsphere_radius = 0;
         std::vector<GridBlock> _blocks;
 
         FCPWClosestPointQuery _closest_point_query;
         UniformGrid _grid;
+        std::vector<std::vector<StoredClosestPoint>> _closest_points_by_brick;
     };
 }
+
+#include "NarrowBandSDF.inl"
+
 #endif
