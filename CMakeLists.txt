@@ -164,13 +164,28 @@ FetchContent_MakeAvailable(meshoffset_fcpw_dependency)
 target_sources(MeshOffset PRIVATE "${VCGLIB_PLY_SOURCE}")
 source_group("Third Party" FILES "${VCGLIB_PLY_SOURCE}")
 
-set(mesh_offset_local_deps "${CMAKE_CURRENT_SOURCE_DIR}/build/slice-deps")
-find_package(OpenVDB CONFIG QUIET PATHS "${mesh_offset_local_deps}")
+set(mesh_offset_local_deps
+	"${CMAKE_CURRENT_SOURCE_DIR}/out/slice-deps"
+	"${CMAKE_CURRENT_SOURCE_DIR}/build/slice-deps"
+)
+find_package(OpenVDB CONFIG QUIET PATHS ${mesh_offset_local_deps})
 if(NOT TARGET OpenVDB::openvdb)
+	if(MESHOFFSET_OPENVDB_MODULE_DIR AND
+	   NOT EXISTS "${MESHOFFSET_OPENVDB_MODULE_DIR}/FindOpenVDB.cmake")
+		unset(MESHOFFSET_OPENVDB_MODULE_DIR CACHE)
+	endif()
+	foreach(dependency_path IN ITEMS
+		OpenVDB_INCLUDE_DIR OpenVDB_openvdb_INCLUDE_DIR OpenVDB_openvdb_LIBRARY
+		Tbb_INCLUDE_DIR Tbb_tbb_LIBRARY_RELEASE Tbb_tbb_LIBRARY_DEBUG
+	)
+		if(${dependency_path} AND NOT EXISTS "${${dependency_path}}")
+			unset(${dependency_path} CACHE)
+		endif()
+	endforeach()
 	find_path(MESHOFFSET_OPENVDB_MODULE_DIR
 		NAMES FindOpenVDB.cmake
 		HINTS "${OpenVDB_ROOT}" ENV OpenVDB_ROOT
-		PATHS "${mesh_offset_local_deps}"
+		PATHS ${mesh_offset_local_deps}
 		PATH_SUFFIXES lib/cmake/OpenVDB lib64/cmake/OpenVDB
 	)
 	if(MESHOFFSET_OPENVDB_MODULE_DIR)

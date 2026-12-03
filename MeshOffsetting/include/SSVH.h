@@ -14,14 +14,14 @@ namespace meshoffsetting
 {
 	enum class ClosestFeature
 	{
-		Unknown,
+		VertexA = 0,
+		VertexB,
+		VertexC,
 		Face,
 		EdgeAB,
 		EdgeBC,
 		EdgeCA,
-		VertexA,
-		VertexB,
-		VertexC
+		Unknown,
 	};
 
 	struct ClosestPointResult

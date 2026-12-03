@@ -154,34 +154,6 @@ namespace meshoffsetting
             return position;
         }
 
-        double TriangleShape(const vcg::Point3d& a, const vcg::Point3d& b, const vcg::Point3d& c)
-        {
-            const vcg::Point3d ab = b - a;
-            const vcg::Point3d ac = c - a;
-            const double longest = std::max({ab.SquaredNorm(), ac.SquaredNorm(), (c - b).SquaredNorm()});
-            if (longest == 0)
-                return 0;
-            return (ab ^ ac).SquaredNorm() / (longest * longest);
-        }
-
-        double DiagonalShape(const std::array<vcg::Point3d, 4>& vertices, int start)
-        {
-            const vcg::Point3d& a = vertices[start];
-            const vcg::Point3d& b = vertices[(start + 1) % 4];
-            const vcg::Point3d& c = vertices[(start + 2) % 4];
-            const vcg::Point3d& d = vertices[(start + 3) % 4];
-            return std::min(TriangleShape(a, b, c), TriangleShape(a, c, d));
-        }
-
-        double FanShape(const std::array<vcg::Point3d, 4>& vertices, const Point3m& edgePoint)
-        {
-            const vcg::Point3d center = vcg::Point3d::Construct(edgePoint);
-            double shape = 1;
-            for (int i = 0; i < 4; ++i)
-                shape = std::min(shape, TriangleShape(center, vertices[i], vertices[(i + 1) % 4]));
-            return shape;
-        }
-
         void AppendEdgeTriangle(std::vector<ContourTriangle>& triangles, bool startInside, int a, int b, int c)
         {
             if (!startInside)
@@ -474,11 +446,11 @@ namespace meshoffsetting
         const Scalarm offset = _nsdf.GetOffsetDistance();
         for (const auto& edge : edges)
         {
-            int faceId = -1;
+            CommonTriangle common;
             Point3m point;
             ClosestPointResult closest;
-            const bool solvedAnalytically = isSameTriangle(edge, faceId) &&
-                SolveEdgeIntersectionUseAnalyticalSolution(edge, faceId, point, &closest);
+            const bool solvedAnalytically = isSameTriangle(edge, common) &&
+                SolveEdgeIntersectionUseAnalyticalSolution(edge, common, point, &closest);
             if (!solvedAnalytically && !SolveEdgeIntersectionUseBisectionSearch(edge, point, &closest))
                 continue;
             if (closest.faceId < 0)
@@ -602,6 +574,7 @@ namespace meshoffsetting
 
             if (failedCells != 0)
                 throw std::runtime_error("DualContouring could not place a vertex inside a cell");
+
         }
 
         if (tetraCells.empty())
@@ -676,33 +649,7 @@ namespace meshoffsetting
                 }
             }
 
-            // Minimum altitude divided by longest side, squared.
-            constexpr double kThinTriangle = 0.05 * 0.05;
-            int diagonalStart = kNoVertex;
-            double shape = 0;
-            if (diagonal02)
-            {
-                diagonalStart = 0;
-                shape = DiagonalShape(vertices, 0);
-            }
-            if (diagonal13)
-            {
-                const double otherShape = DiagonalShape(vertices, 1);
-                if (diagonalStart == kNoVertex || otherShape > shape)
-                {
-                    diagonalStart = 1;
-                    shape = otherShape;
-                }
-            }
-
-            Point3m edgePoint;
-            // A fan also stays in the envelope. Use it for a thin split only if it improves the shape.
-            if (diagonalStart == kNoVertex || shape < kThinTriangle)
-            {
-                edgePoint = InteriorEdgePoint(sample, startPoint, endPoint);
-                if (diagonalStart != kNoVertex && FanShape(vertices, edgePoint) > shape)
-                    diagonalStart = kNoVertex;
-            }
+            const int diagonalStart = diagonal02 ? 0 : diagonal13 ? 1 : kNoVertex;
 
             if (diagonalStart != kNoVertex)
             {
@@ -715,6 +662,7 @@ namespace meshoffsetting
             }
             else
             {
+                const Point3m edgePoint = InteriorEdgePoint(sample, startPoint, endPoint);
                 const int edgeVertex = AppendContourVertex(positions, edgePoint);
                 for (int j = 0; j < 4; ++j)
                 {
@@ -808,15 +756,18 @@ namespace meshoffsetting
         return edges;
     }
 
-    bool DualContouring::isSameTriangle(const IntersectedEdge& edge, int& faceId) const
+    bool DualContouring::isSameTriangle(
+        const IntersectedEdge& edge, 
+        CommonTriangle& common) const
     {
-        return isSameTriangle(edge.closest0, edge.closest1, faceId);
+        return isSameTriangle(edge.closest0, edge.closest1, common);
     }
 
-    bool DualContouring::isSameTriangle(const ClosestPointResult* closest0, const ClosestPointResult* closest1,
-                                        int& faceId) const
+    bool DualContouring::isSameTriangle(
+        const ClosestPointResult* closest0,
+        const ClosestPointResult* closest1,
+        CommonTriangle& common) const
     {
-        faceId = -1;
         const auto valid = [&](const ClosestPointResult* closest)
             {
                 return closest && closest->faceId >= 0 &&
@@ -824,12 +775,70 @@ namespace meshoffsetting
                     closest->feature != ClosestFeature::Unknown;
             };
 
+
+        const auto updateFeature = [&](const ClosestPointResult* closest, int fid, ClosestFeature& feature)
+        {
+            const CFaceO& source = _mesh.face[closest->faceId];
+            const CFaceO& target = _mesh.face[fid];
+            feature = ClosestFeature::Unknown;
+
+            switch (closest->feature)
+            {
+            case ClosestFeature::VertexA:
+            case ClosestFeature::VertexB:
+            case ClosestFeature::VertexC:
+            {
+                constexpr int vertexBase = static_cast<int>(ClosestFeature::VertexA);
+                const int sourceCorner = static_cast<int>(closest->feature) - vertexBase;
+                const auto vertexId = source.V(sourceCorner)->Index();
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (target.V(i)->Index() == vertexId)
+                    {
+                        feature = static_cast<ClosestFeature>(vertexBase + i);
+                        return;
+                    }
+                }
+                break;
+            }
+            case ClosestFeature::EdgeAB:
+            case ClosestFeature::EdgeBC:
+            case ClosestFeature::EdgeCA:
+            {
+                constexpr int edgeBase = static_cast<int>(ClosestFeature::EdgeAB);
+                const int sourceEdge = static_cast<int>(closest->feature) - edgeBase;
+                const auto sourceId0 = source.V(sourceEdge)->Index();
+                const auto sourceId1 = source.V((sourceEdge + 1) % 3)->Index();
+
+                for (int i = 0; i < 3; ++i)
+                {
+                    const auto targetId0 = target.V(i)->Index();
+                    const auto targetId1 = target.V((i + 1) % 3)->Index();
+                    if ((targetId0 == sourceId0 && targetId1 == sourceId1) ||
+                        (targetId0 == sourceId1 && targetId1 == sourceId0))
+                    {
+                        feature = static_cast<ClosestFeature>(edgeBase + i);
+                        return;
+                    }
+                }
+                break;
+            }
+            case ClosestFeature::Face:
+                feature = ClosestFeature::Face;
+                break;
+            case ClosestFeature::Unknown:
+            default:
+                break;
+            }
+        };
+
         if (!valid(closest0) || !valid(closest1))
             return false;
-
         if (closest0->faceId == closest1->faceId)
         {
-            faceId = closest0->faceId;
+            common.region0 = closest0->feature;
+            common.region1 = closest1->feature;
+            common.faceId = closest0->faceId;
             return true;
         }
 
@@ -850,7 +859,9 @@ namespace meshoffsetting
             if (std::all_of(feature_pts.begin(), feature_pts.end(), [&](int vertexId)
                 { return vertexId == v0 || vertexId == v1 || vertexId == v2; }))
             {
-                faceId = face->Index();
+                updateFeature(closest0, face->Index(), common.region0);
+                updateFeature(closest1, face->Index(), common.region1);
+                common.faceId = face->Index();
                 return true;
             }
         }
@@ -900,13 +911,13 @@ namespace meshoffsetting
     }
 
     bool DualContouring::SolveEdgeIntersectionUseAnalyticalSolution(
-        const IntersectedEdge& edge, int faceId, Point3m& intersection, ClosestPointResult* closest) const
+        const IntersectedEdge& edge, const CommonTriangle& common, Point3m& intersection, ClosestPointResult* closest) const
     {
         Point3i end = edge.start;
         ++end[edge.axis];
         return TrySolveEdgeIntersectionAnalytically(
             _nsdf.GridNodePosition(edge.start), _nsdf.GridNodePosition(end),
-            edge.d0, edge.d1, faceId, intersection, closest);
+            edge.d0, edge.d1, common, intersection, closest);
     }
 
     bool DualContouring::SolveEdgeIntersectionUseBisectionSearch(
@@ -977,10 +988,10 @@ namespace meshoffsetting
             else
                 right = middle;
 
-            int faceId = -1;
-            if (isSameTriangle(&left.closest, &right.closest, faceId) &&
+            CommonTriangle common;
+            if (isSameTriangle(&left.closest, &right.closest, common) &&
                 TrySolveEdgeIntersectionAnalytically(left.position, right.position,
-                    left.value, right.value, faceId, intersection, closest))
+                    left.value, right.value, common, intersection, closest))
             {
                 return true;
             }
@@ -991,12 +1002,40 @@ namespace meshoffsetting
 
     bool DualContouring::TrySolveEdgeIntersectionAnalytically(
         const Point3m& start, const Point3m& end, Scalarm f0, Scalarm f1,
-        int faceId, Point3m& intersection, ClosestPointResult* closest) const
+        const CommonTriangle& common, Point3m& intersection, ClosestPointResult* closest) const
     {
-        if (faceId < 0 || static_cast<std::size_t>(faceId) >= _mesh.face.size() || !HaveOppositeSigns(f0, f1))
+        if (common.faceId < 0 || static_cast<std::size_t>(common.faceId) >= _mesh.face.size() ||
+            common.region0 == ClosestFeature::Unknown || common.region1 == ClosestFeature::Unknown ||
+            !HaveOppositeSigns(f0, f1))
             return false;
 
-        const CFaceO& face = _mesh.face[faceId];
+        const Scalarm offset = _nsdf.GetOffsetDistance();
+        const auto verifyRoot = [&](const vcg::Point3d& worldStart, const vcg::Point3d& step, double t)
+        {
+            if (!(t >= 0 && t <= 1))
+                return false;
+            const Point3m point = Point3m::Construct(worldStart + step * t);
+            Scalarm distance = 0;
+            ClosestPointResult hit;
+            if (!_nsdf.QuerySignedDistance(point, distance, hit) ||
+                std::abs(distance - offset) > kIntersectionTolerance)
+                return false;
+            intersection = point;
+            if (closest)
+                *closest = hit;
+            return true;
+        };
+        const auto faceRoot = [](Scalarm fa, Scalarm fb)
+        {
+            return static_cast<double>(fa) / (static_cast<double>(fa) - fb);
+        };
+        if (common.region0 == ClosestFeature::Face && common.region1 == ClosestFeature::Face)
+        {
+            const vcg::Point3d worldStart = vcg::Point3d::Construct(start);
+            return verifyRoot(worldStart, vcg::Point3d::Construct(end) - worldStart, faceRoot(f0, f1));
+        }
+
+        const CFaceO& face = _mesh.face[common.faceId];
         const vcg::Point3d origin = vcg::Point3d::Construct(face.P(0));
         const vcg::Triangle3<double> triangle(vcg::Point3d(0, 0, 0),
             vcg::Point3d::Construct(face.P(1)) - origin, vcg::Point3d::Construct(face.P(2)) - origin);
@@ -1006,31 +1045,15 @@ namespace meshoffsetting
 
         const vcg::Point3d first = vcg::Point3d::Construct(start) - origin;
         const vcg::Point3d last = vcg::Point3d::Construct(end) - origin;
-        const vcg::Point3d direction = last - first;
-        const Scalarm offset = _nsdf.GetOffsetDistance();
         const double radiusSquared = static_cast<double>(offset) * offset;
 
         const auto solveRegion = [&](const vcg::Point3d& a, const vcg::Point3d& b,
                                      Scalarm fa, Scalarm fb, ClosestFeature feature)
         {
-            const auto verifyRoot = [&](double t)
-            {
-                if (!(t >= 0 && t <= 1))
-                    return false;
-                const Point3m point = Point3m::Construct(origin + a + (b - a) * t);
-                Scalarm distance = 0;
-                ClosestPointResult hit;
-                if (!_nsdf.QuerySignedDistance(point, distance, hit) ||
-                    std::abs(distance - offset) > kIntersectionTolerance)
-                    return false;
-                intersection = point;
-                if (closest)
-                    *closest = hit;
-                return true;
-            };
-
+            const vcg::Point3d worldStart = origin + a;
+            const vcg::Point3d segment = b - a;
             if (feature == ClosestFeature::Face)
-                return verifyRoot(static_cast<double>(fa) / (static_cast<double>(fa) - fb));
+                return verifyRoot(worldStart, segment, faceRoot(fa, fb));
 
             int vertex;
             switch (feature)
@@ -1045,14 +1068,14 @@ namespace meshoffsetting
             }
 
             vcg::Point3d delta = a - triangle.P(vertex);
-            vcg::Point3d step = b - a;
+            vcg::Point3d step = segment;
             if (feature == ClosestFeature::EdgeAB || feature == ClosestFeature::EdgeBC ||
                 feature == ClosestFeature::EdgeCA)
             {
                 const vcg::Point3d edge = triangle.P((vertex + 1) % 3) - triangle.P(vertex);
-                const vcg::Point3d axis = edge / edge.Norm();
-                delta -= axis * (delta * axis);
-                step -= axis * (step * axis);
+                const double inverseLengthSquared = 1.0 / edge.SquaredNorm();
+                delta -= edge * ((delta * edge) * inverseLengthSquared);
+                step -= edge * ((step * edge) * inverseLengthSquared);
             }
 
             // The line meets the cylinder or sphere where |delta + t * step|^2 = r^2.
@@ -1065,24 +1088,22 @@ namespace meshoffsetting
             if (discriminant < 0)
                 return false;
             if (discriminant == 0)
-                return verifyRoot(-halfLinear / quadratic);
+                return verifyRoot(worldStart, segment, -halfLinear / quadratic);
 
             const double q = -halfLinear - std::copysign(std::sqrt(discriminant), halfLinear);
             const double root0 = q / quadratic;
             const double root1 = constant / q;
-            return verifyRoot(std::min(root0, root1)) || verifyRoot(std::max(root0, root1));
+            return verifyRoot(worldStart, segment, std::min(root0, root1)) ||
+                verifyRoot(worldStart, segment, std::max(root0, root1));
         };
 
-        const ClosestFeature firstRegion = ClassifyTriangleRegion(triangle, normal, first);
-        const ClosestFeature lastRegion = ClassifyTriangleRegion(triangle, normal, last);
-        if (firstRegion == ClosestFeature::Unknown || lastRegion == ClosestFeature::Unknown)
-            return false;
-        if (firstRegion == lastRegion)
-            return solveRegion(first, last, f0, f1, firstRegion);
+        if (common.region0 == common.region1)
+            return solveRegion(first, last, f0, f1, common.region0);
 
         // Each triangle edge gives a face-edge plane and two edge-vertex planes.
-        std::array<double, 11> cuts{0, 1};
-        std::size_t cutCount = 2;
+        const vcg::Point3d direction = last - first;
+        std::array<double, 9> cuts;
+        std::size_t cutCount = 0;
         const auto addCut = [&](const vcg::Point3d& point, const vcg::Point3d& planeNormal)
         {
             const double denominator = direction * planeNormal;
@@ -1107,20 +1128,15 @@ namespace meshoffsetting
         const auto uniqueEnd = std::unique(cuts.begin(), cutsEnd);
         vcg::Point3d left = first;
         Scalarm leftValue = f0;
-        for (auto cut = cuts.begin() + 1; cut != uniqueEnd; ++cut)
+        for (auto cut = cuts.begin(); cut != uniqueEnd; ++cut)
         {
-            const bool atEnd = *cut == 1;
-            const vcg::Point3d right = atEnd ? last : first + direction * *cut;
-            const Point3m point = atEnd ? end : Point3m::Construct(origin + right);
-            Scalarm rightValue = f1;
+            const vcg::Point3d right = first + direction * *cut;
+            const Point3m point = Point3m::Construct(origin + right);
+            Scalarm distance = 0;
             ClosestPointResult hit;
-            if (!atEnd)
-            {
-                Scalarm distance = 0;
-                if (!_nsdf.QuerySignedDistance(point, distance, hit))
-                    return false;
-                rightValue = distance - offset;
-            }
+            if (!_nsdf.QuerySignedDistance(point, distance, hit))
+                return false;
+            const Scalarm rightValue = distance - offset;
 
             if (HaveOppositeSigns(leftValue, rightValue))
             {
@@ -1130,19 +1146,17 @@ namespace meshoffsetting
             if (std::abs(rightValue) <= kIntersectionTolerance)
             {
                 if (closest)
-                {
-                    Scalarm distance = 0;
-                    if (atEnd && !_nsdf.QuerySignedDistance(point, distance, hit))
-                        return false;
                     *closest = hit;
-                }
                 intersection = point;
                 return true;
             }
             left = right;
             leftValue = rightValue;
         }
-        return false;
+
+        // The endpoint was already sampled by the caller and closes the remaining bracket.
+        const ClosestFeature region = ClassifyTriangleRegion(triangle, normal, (left + last) * 0.5);
+        return solveRegion(left, last, leftValue, f1, region);
     }
 
     bool DualContouring::HaveOppositeSigns(Scalarm a, Scalarm b)
@@ -1174,5 +1188,4 @@ namespace meshoffsetting
         if (bIsZero) return ClosestFeature::EdgeCA;
         return ClosestFeature::Face;
     }
-
 }

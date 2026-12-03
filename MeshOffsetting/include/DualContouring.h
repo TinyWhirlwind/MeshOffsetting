@@ -38,6 +38,13 @@ namespace meshoffsetting
 			bool startInside = false;
 		};
 
+		struct CommonTriangle
+		{
+			int faceId = -1;
+			ClosestFeature region0 = ClosestFeature::Unknown;
+			ClosestFeature region1 = ClosestFeature::Unknown;
+		};
+
 		DualContouring(const NarrowBandSDF& field);
 
 	public:
@@ -45,10 +52,10 @@ namespace meshoffsetting
 		void Reconstruct(CMeshO& output) const;
 		const std::vector<EdgeIntersection>& GetIntersections() const;
 		std::vector<IntersectedEdge> CollectIntersectedEdges();
-		bool isSameTriangle(const IntersectedEdge& edge, int& faceId) const;
+		bool isSameTriangle(const IntersectedEdge& edge, CommonTriangle& common) const;
 		void AppendFeatureVertices(std::set<int>& feature_pts, const ClosestPointResult* closest) const;
 		bool SolveEdgeIntersectionUseAnalyticalSolution(
-			const IntersectedEdge& edge, int faceId, Point3m& intersection,
+			const IntersectedEdge& edge, const CommonTriangle& common, Point3m& intersection,
 			ClosestPointResult* closest = nullptr) const;
 		bool SolveEdgeIntersectionUseBisectionSearch(const IntersectedEdge& edge,
 			Point3m& intersection, ClosestPointResult* closest = nullptr) const;
@@ -61,11 +68,13 @@ namespace meshoffsetting
 		static ClosestFeature ClassifyTriangleRegion(const vcg::Triangle3<double>& triangle,
 		                                            const vcg::Point3d& normal,
 		                                            const vcg::Point3d& point);
-		bool isSameTriangle(const ClosestPointResult* closest0, const ClosestPointResult* closest1,
-		                    int& faceId) const;
+		bool isSameTriangle(
+			const ClosestPointResult* closest0, 
+			const ClosestPointResult* closest1,
+			CommonTriangle& common) const;
 		bool TrySolveEdgeIntersectionAnalytically(
 			const Point3m& start, const Point3m& end, Scalarm f0, Scalarm f1,
-			int faceId, Point3m& intersection, ClosestPointResult* closest) const;
+			const CommonTriangle& common, Point3m& intersection, ClosestPointResult* closest) const;
 
 		const NarrowBandSDF& _nsdf;
 		CMeshO _mesh;
