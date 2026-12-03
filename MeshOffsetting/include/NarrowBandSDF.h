@@ -54,6 +54,7 @@ namespace meshoffsetting
         bool QuerySignedDistance(const Point3m& query_point, Scalarm& signed_distance) const;
         bool QuerySignedDistance(const Point3m& query_point, Scalarm& signed_distance,
                                  ClosestPointResult& closest_point) const;
+        bool TryGetClosestPseudoNormal(const ClosestPointResult& closest, Point3m& normal) const;
         const ClosestPointResult* FindStoredClosestPoint(const Point3i& node) const;
 
         template <class Visitor>

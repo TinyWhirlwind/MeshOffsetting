@@ -203,7 +203,18 @@ namespace meshoffsetting
 
         //Angle-weighted pseudonormal
         //根据查询点到网格的最近点，根据最近点的位置（点、边、面），采用三种法向，判断查询点在模型内部还是外部
-        int sign = 0;
+        Point3m normal;
+        is_valid = TryGetClosestPseudoNormal(query_result, normal);
+        if (!is_valid)
+            return 0;
+        return (center - query_result.closest_point) * normal > 0 ? 1 : -1;
+    }
+
+    bool NarrowBandSDF::TryGetClosestPseudoNormal(const ClosestPointResult& query_result, Point3m& normal) const
+    {
+        if (query_result.faceId < 0 || static_cast<std::size_t>(query_result.faceId) >= _mesh.face.size())
+            return false;
+
         const CFaceO* f = &_mesh.face[query_result.faceId];
         Point3m nf(0., 0., 0.);
         ClosestFeature type = query_result.feature;
@@ -232,15 +243,14 @@ namespace meshoffsetting
             break;
         case ClosestFeature::Unknown:
         default:
-            is_valid = false;
-            return 0;
+            return false;
         }
         if (nf.SquaredNorm() <= kScalarToleranceSquared)
         {
             nf = f->N();
         }
-        sign = (center - query_result.closest_point) * nf > 0 ? 1 : -1;
-        return sign;
+        normal = nf;
+        return true;
     }
 
     void NarrowBandSDF::SubdivideBlock(const Point3i& min_node, const Point3i& max_node, int depth)

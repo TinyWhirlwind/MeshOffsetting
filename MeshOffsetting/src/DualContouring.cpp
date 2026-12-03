@@ -1,16 +1,461 @@
 #include "DualContouring.h"
 #include "CMeshO.h"
-#include "Tolerance.h"
 
 #include <vcg/space/distance3.h>
+#include <Eigen/Eigenvalues>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
 
 namespace meshoffsetting
 {
+    namespace
+    {
+        constexpr int kNoVertex = -1;
+        // Give the envelope a small clearance in grid units before storing float vertices.
+        constexpr double kInteriorFraction = 0.01;
+
+        int LocalEdge(int a, int b)
+        {
+            const int axis = std::countr_zero(static_cast<unsigned int>(a ^ b));
+            return 4 * axis + ((a >> ((axis + 1) % 3)) & 1) +
+                2 * ((a >> ((axis + 2) % 3)) & 1);
+        }
+
+        std::array<int, 4> FaceCorners(int axis, int side)
+        {
+            const int a = side << axis;
+            const int u = 1 << ((axis + 1) % 3);
+            const int v = 1 << ((axis + 2) % 3);
+            return {a, a | u, a | u | v, a | v};
+        }
+
+        Point3i CornerOffset(int corner)
+        {
+            return Point3i(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1);
+        }
+
+        enum class CellContour { Incomplete, SingleLoop, Ambiguous };
+
+        const auto& CellContours()
+        {
+            static const auto contours = []
+            {
+                std::array<unsigned int, 6> faceMasks{};
+                for (int face = 0; face < 6; ++face)
+                {
+                    const auto corners = FaceCorners(face / 2, face % 2);
+                    for (int i = 0; i < 4; ++i)
+                        faceMasks[face] |= 1u << LocalEdge(corners[i], corners[(i + 1) % 4]);
+                }
+                std::array<CellContour, 1 << 12> result{};
+                for (unsigned int mask = 1; mask < result.size(); ++mask)
+                {
+                    std::array<unsigned int, 6> faceCuts{};
+                    bool incomplete = false;
+                    bool alternating = false;
+                    for (int face = 0; face < 6; ++face)
+                    {
+                        faceCuts[face] = mask & faceMasks[face];
+                        const int count = std::popcount(faceCuts[face]);
+                        incomplete |= (count % 2) != 0;
+                        alternating |= count == 4;
+                    }
+                    if (incomplete)
+                        continue;
+                    // Non-alternating faces link pairs of cut edges. Follow one loop
+                    // to detect cells with separate surface patches.
+                    unsigned int connected = 1u << std::countr_zero(mask);
+                    unsigned int previous;
+                    do
+                    {
+                        previous = connected;
+                        for (const unsigned int cuts : faceCuts)
+                            if ((cuts & connected) != 0)
+                                connected |= cuts;
+                    }
+                    while (connected != previous);
+                    result[mask] = alternating || connected != mask
+                        ? CellContour::Ambiguous : CellContour::SingleLoop;
+                }
+                return result;
+            }();
+            return contours;
+        }
+
+        struct ContourCell
+        {
+            Point3i node;
+            unsigned int edgeMask = 0;
+            int vertex = kNoVertex;
+            int tetraCell = kNoVertex;
+        };
+
+        struct TetraCell
+        {
+            std::array<int, 12> edgeVertices;
+            TetraCell() { edgeVertices.fill(kNoVertex); }
+        };
+
+        struct GridCoordHash
+        {
+            std::size_t operator()(const Point3i& node) const noexcept
+            {
+                return (static_cast<std::size_t>(node.X()) * 73856093u) ^
+                    (static_cast<std::size_t>(node.Y()) * 19349663u) ^
+                    (static_cast<std::size_t>(node.Z()) * 83492791u);
+            }
+        };
+
+        struct DiagonalVertices
+        {
+            std::array<int, 3> ids{kNoVertex, kNoVertex, kNoVertex};
+        };
+
+        using ContourTriangle = std::array<int, 3>;
+
+        int AppendContourVertex(std::vector<Point3m>& positions, const Point3m& position)
+        {
+            if (positions.size() == static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                throw std::length_error("DualContouring exceeds the mesh vertex limit");
+            const auto id = static_cast<int>(positions.size());
+            positions.push_back(position);
+            return id;
+        }
+
+        int CellEdgeIndex(const DualContouring::EdgeIntersection& edge, const Point3i& cell)
+        {
+            const int u = (edge.axis + 1) % 3;
+            const int v = (edge.axis + 2) % 3;
+            const int uOffset = edge.start[u] - cell[u];
+            const int vOffset = edge.start[v] - cell[v];
+            return 4 * edge.axis + uOffset + 2 * vOffset;
+        }
+
+        Point3m InteriorEdgePoint(const DualContouring::EdgeIntersection& edge, const Point3m& start,
+            const Point3m& end)
+        {
+            const int axis = edge.axis;
+            const Scalarm first = start[axis];
+            const Scalarm last = end[axis];
+            const double margin = (static_cast<double>(last) - first) * kInteriorFraction;
+            const Scalarm lower = std::max(std::nextafter(first, last), static_cast<Scalarm>(first + margin));
+            const Scalarm upper = std::min(std::nextafter(last, first), static_cast<Scalarm>(last - margin));
+            if (lower > upper)
+                throw std::runtime_error("DualContouring could not place a vertex inside a grid edge");
+            Point3m position = start;
+            position[axis] = std::clamp(edge.position[axis], lower, upper);
+            return position;
+        }
+
+        double TriangleShape(const vcg::Point3d& a, const vcg::Point3d& b, const vcg::Point3d& c)
+        {
+            const vcg::Point3d ab = b - a;
+            const vcg::Point3d ac = c - a;
+            const double longest = std::max({ab.SquaredNorm(), ac.SquaredNorm(), (c - b).SquaredNorm()});
+            if (longest == 0)
+                return 0;
+            return (ab ^ ac).SquaredNorm() / (longest * longest);
+        }
+
+        double DiagonalShape(const std::array<vcg::Point3d, 4>& vertices, int start)
+        {
+            const vcg::Point3d& a = vertices[start];
+            const vcg::Point3d& b = vertices[(start + 1) % 4];
+            const vcg::Point3d& c = vertices[(start + 2) % 4];
+            const vcg::Point3d& d = vertices[(start + 3) % 4];
+            return std::min(TriangleShape(a, b, c), TriangleShape(a, c, d));
+        }
+
+        double FanShape(const std::array<vcg::Point3d, 4>& vertices, const Point3m& edgePoint)
+        {
+            const vcg::Point3d center = vcg::Point3d::Construct(edgePoint);
+            double shape = 1;
+            for (int i = 0; i < 4; ++i)
+                shape = std::min(shape, TriangleShape(center, vertices[i], vertices[(i + 1) % 4]));
+            return shape;
+        }
+
+        void AppendEdgeTriangle(std::vector<ContourTriangle>& triangles, bool startInside, int a, int b, int c)
+        {
+            if (!startInside)
+                std::swap(b, c);
+            triangles.push_back({a, b, c});
+        }
+
+        template <typename VertexOnEdge, typename AppendTriangle>
+        void ContourTetrahedron(const std::array<int, 4>& nodes, const std::array<double, 9>& values,
+            const std::array<Point3m, 9>& points, const std::vector<Point3m>& positions,
+            VertexOnEdge&& vertexOnEdge, AppendTriangle&& appendTriangle)
+        {
+            std::array<int, 4> inside{}, outside{};
+            int ni = 0, no = 0;
+            for (const int node : nodes)
+            {
+                if (values[node] < 0)
+                    inside[ni++] = node;
+                else
+                    outside[no++] = node;
+            }
+            if (ni == 0 || no == 0)
+                return;
+
+            std::array<int, 4> vertices;
+            const bool quad = ni == 2;
+            if (quad)
+            {
+                vertices = {vertexOnEdge(inside[0], outside[0]), vertexOnEdge(inside[0], outside[1]),
+                    vertexOnEdge(inside[1], outside[1]), vertexOnEdge(inside[1], outside[0])};
+            }
+            else
+            {
+                const auto& one = ni == 1 ? inside : outside;
+                const auto& three = ni == 1 ? outside : inside;
+                for (int i = 0; i < 3; ++i)
+                    vertices[i] = vertexOnEdge(one[0], three[i]);
+            }
+            const auto a = vcg::Point3d::Construct(positions[vertices[0]]);
+            const auto b = vcg::Point3d::Construct(positions[vertices[1]]);
+            const auto c = vcg::Point3d::Construct(positions[vertices[2]]);
+            const auto interior = vcg::Point3d::Construct(points[inside[0]]);
+            const bool reverse = ((b - a) ^ (c - a)) * (interior - a) > 0;
+            const auto emit = [&](int i, int j)
+            {
+                if (reverse)
+                    std::swap(i, j);
+                appendTriangle(ContourTriangle{vertices[0], vertices[i], vertices[j]});
+            };
+            emit(1, 2);
+            if (quad)
+                emit(2, 3);
+        }
+
+        void ContourAmbiguousCell(const NarrowBandSDF& field, const ContourCell& cell,
+            const TetraCell& tetraCell, const std::vector<ContourCell>& cells,
+            const std::unordered_map<Point3i, int, GridCoordHash>& cellIds,
+            std::unordered_map<Point3i, DiagonalVertices, GridCoordHash>& faceVertices,
+            std::vector<Point3m>& positions, std::vector<ContourTriangle>& triangles)
+        {
+            // Cone the triangulated cell boundary to its center. The resulting
+            // tetrahedra keep separate surface patches from sharing one QEF vertex.
+            constexpr int center = 8;
+            std::array<Point3m, 9> points;
+            std::array<double, 9> values{};
+            for (int i = 0; i < center; ++i)
+            {
+                const Point3i node = cell.node + CornerOffset(i);
+                Scalarm distance;
+                if (!field.EvaluateNodeDistance(node, distance))
+                    throw std::runtime_error("DualContouring could not sample an ambiguous cell");
+                points[i] = field.GridNodePosition(node);
+                values[i] = static_cast<double>(distance) - field.GetOffsetDistance();
+                values[center] += values[i] / 8;
+            }
+            points[center] = Point3m::Construct((vcg::Point3d::Construct(points[0]) +
+                                                vcg::Point3d::Construct(points[7])) * 0.5);
+            std::array<int, 8> radialVertices;
+            radialVertices.fill(kNoVertex);
+            const auto interpolate = [&](int a, int b)
+            {
+                // Keep crossings away from tetrahedron corners, including exact-zero samples.
+                const double t = std::clamp(values[a] / (values[a] - values[b]),
+                    kInteriorFraction, 1 - kInteriorFraction);
+                const auto p = vcg::Point3d::Construct(points[a]);
+                const auto q = vcg::Point3d::Construct(points[b]);
+                return AppendContourVertex(positions, Point3m::Construct(p + (q - p) * t));
+            };
+
+            for (int face = 0; face < 6; ++face)
+            {
+                const int axis = face / 2;
+                const int side = face % 2;
+                auto corners = FaceCorners(axis, side);
+                const bool same02 = (values[corners[0]] < 0) == (values[corners[2]] < 0);
+                const bool same13 = (values[corners[1]] < 0) == (values[corners[3]] < 0);
+                // Both incident cells choose the same diagonal in grid coordinates.
+                const double determinant = values[corners[0]] * values[corners[2]] -
+                                           values[corners[1]] * values[corners[3]];
+                if ((!same02 && same13) || (same02 && same13 && determinant < 0))
+                    std::rotate(corners.begin(), corners.begin() + 1, corners.end());
+
+                Point3i faceNode = cell.node, neighborNode = cell.node;
+                faceNode[axis] += side;
+                neighborNode[axis] += side == 0 ? -1 : 1;
+                const auto neighbor = cellIds.find(neighborNode);
+                const int neighborVertex = neighbor == cellIds.end() ? kNoVertex : cells[neighbor->second].vertex;
+                const auto vertexOnEdge = [&](int a, int b)
+                {
+                    if (a == center || b == center)
+                    {
+                        const int corner = a == center ? b : a;
+                        int& id = radialVertices[corner];
+                        if (id == kNoVertex)
+                            id = interpolate(corner, center);
+                        return id;
+                    }
+                    if (std::has_single_bit(static_cast<unsigned int>(a ^ b)))
+                    {
+                        const int id = tetraCell.edgeVertices[LocalEdge(a, b)];
+                        if (id == kNoVertex)
+                            throw std::runtime_error("DualContouring found inconsistent grid edge samples");
+                        return id;
+                    }
+                    int& id = faceVertices[faceNode].ids[axis];
+                    if (id == kNoVertex)
+                        id = interpolate(corners[0], corners[2]);
+                    return id;
+                };
+
+                for (int i = 1; i < 3; ++i)
+                {
+                    const std::array<int, 4> nodes{corners[0], corners[i], corners[i + 1], center};
+                    std::array<int, 2> faceArc{};
+                    int arcSize = 0;
+                    if (neighborVertex != kNoVertex)
+                    {
+                        for (int j = 0; j < 3; ++j)
+                        {
+                            const int a = nodes[j], b = nodes[(j + 1) % 3];
+                            if ((values[a] < 0) != (values[b] < 0))
+                                faceArc[arcSize++] = vertexOnEdge(a, b);
+                        }
+                    }
+                    const auto appendTriangle = [&](const ContourTriangle& triangle)
+                    {
+                        triangles.push_back(triangle);
+                        // Connect the regular cell to the same face arc, with opposite winding.
+                        if (arcSize == 2)
+                        {
+                            for (int j = 0; j < 3; ++j)
+                            {
+                                const int a = triangle[j], b = triangle[(j + 1) % 3];
+                                if ((a == faceArc[0] && b == faceArc[1]) || (a == faceArc[1] && b == faceArc[0]))
+                                    triangles.push_back({b, a, neighborVertex});
+                            }
+                        }
+                    };
+                    ContourTetrahedron(nodes, values, points, positions, vertexOnEdge, appendTriangle);
+                }
+            }
+        }
+    }
+
+    struct DualContouring::CellQef
+    {
+        Point3m minimum;
+        Point3m maximum;
+        Eigen::Matrix3d normalMatrix = Eigen::Matrix3d::Zero();
+        Eigen::Vector3d rhs = Eigen::Vector3d::Zero();
+        Eigen::Vector3d pointSum = Eigen::Vector3d::Zero();
+        int sampleCount = 0;
+
+        void Add(const EdgeIntersection& sample)
+        {
+            const Eigen::Vector3d point(static_cast<double>(sample.position.X()) - minimum.X(),
+                static_cast<double>(sample.position.Y()) - minimum.Y(),
+                static_cast<double>(sample.position.Z()) - minimum.Z());
+            const Eigen::Vector3d normal(sample.normal.X(), sample.normal.Y(), sample.normal.Z());
+            normalMatrix.noalias() += normal * normal.transpose();
+            rhs += normal * normal.dot(point);
+            pointSum += point;
+            ++sampleCount;
+        }
+
+        bool Solve(Point3m& vertex) const
+        {
+            Eigen::Vector3d lower, upper;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                if (!(minimum[axis] < maximum[axis]))
+                    return false;
+                // Use bounds that remain strictly inside the cell after conversion to Point3m.
+                lower[axis] = static_cast<double>(std::nextafter(minimum[axis], maximum[axis])) - minimum[axis];
+                upper[axis] = static_cast<double>(std::nextafter(maximum[axis], minimum[axis])) - minimum[axis];
+                if (lower[axis] > upper[axis])
+                    return false;
+            }
+
+            const Eigen::Vector3d massPoint = (pointSum / sampleCount).cwiseMax(lower).cwiseMin(upper);
+            // Keep the mass point coordinate along weakly constrained directions.
+            constexpr double weakDirectionRatio = 0.01;
+            const double eigenvalueTolerance = normalMatrix.trace() * weakDirectionRatio;
+            const auto solveActiveSet = [&](int activeSet, Eigen::Vector3d& point)
+            {
+                Eigen::Vector3d anchor = massPoint;
+                Eigen::Matrix3d matrix = normalMatrix;
+                std::array<bool, 3> fixed{};
+                for (int axis = 0; axis < 3; ++axis, activeSet /= 3)
+                {
+                    const int constraint = activeSet % 3;
+                    if (constraint == 0)
+                        continue;
+                    fixed[axis] = true;
+                    anchor[axis] = constraint == 1 ? lower[axis] : upper[axis];
+                    matrix.row(axis).setZero();
+                    matrix.col(axis).setZero();
+                }
+
+                Eigen::Vector3d residual = rhs - normalMatrix * anchor;
+                for (int axis = 0; axis < 3; ++axis)
+                    if (fixed[axis])
+                        residual[axis] = 0;
+
+                const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(matrix);
+                if (solver.info() != Eigen::Success)
+                    return false;
+                point = anchor;
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (solver.eigenvalues()[i] > eigenvalueTolerance)
+                    {
+                        const auto direction = solver.eigenvectors().col(i);
+                        point += direction * (direction.dot(residual) / solver.eigenvalues()[i]);
+                    }
+                }
+                return point.allFinite() && (point.array() >= lower.array()).all() &&
+                    (point.array() <= upper.array()).all();
+            };
+
+            Eigen::Vector3d best;
+            if (!solveActiveSet(0, best))
+            {
+                // The constrained minimum lies on a face, edge, or corner of the inset box.
+                const auto error = [&](const Eigen::Vector3d& p) { return p.dot(normalMatrix * p - 2 * rhs); };
+                best = massPoint;
+                double bestError = error(best);
+                for (int activeSet = 1; activeSet < 27; ++activeSet)
+                {
+                    Eigen::Vector3d candidate;
+                    if (!solveActiveSet(activeSet, candidate))
+                        continue;
+                    const double candidateError = error(candidate);
+                    if (candidateError < bestError)
+                    {
+                        best = candidate;
+                        bestError = candidateError;
+                    }
+                }
+            }
+
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const double width = static_cast<double>(maximum[axis]) - minimum[axis];
+                const double margin = kInteriorFraction * width;
+                const double insideLower = std::max(lower[axis], margin);
+                const double insideUpper = std::min(upper[axis], width - margin);
+                const double coordinate = std::clamp(best[axis], insideLower, insideUpper);
+                vertex[axis] = static_cast<Scalarm>(minimum[axis] + coordinate);
+            }
+            return true;
+        }
+    };
+
     DualContouring::DualContouring(const NarrowBandSDF& field):
         _nsdf(field),
         _mesh(field.GetMesh())
@@ -26,23 +471,294 @@ namespace meshoffsetting
         const auto edges = CollectIntersectedEdges();
         std::vector<EdgeIntersection> intersections;
         intersections.reserve(edges.size());
+        const Scalarm offset = _nsdf.GetOffsetDistance();
         for (const auto& edge : edges)
         {
             int faceId = -1;
             Point3m point;
+            ClosestPointResult closest;
             const bool solvedAnalytically = isSameTriangle(edge, faceId) &&
-                SolveEdgeIntersectionUseAnalyticalSolution(edge, faceId, point);
-            if (solvedAnalytically || SolveEdgeIntersectionUseBisectionSearch(edge, point))
+                SolveEdgeIntersectionUseAnalyticalSolution(edge, faceId, point, &closest);
+            if (!solvedAnalytically && !SolveEdgeIntersectionUseBisectionSearch(edge, point, &closest))
+                continue;
+            if (closest.faceId < 0)
+                continue;
+
+            vcg::Point3d normal = vcg::Point3d::Construct(point) -
+                vcg::Point3d::Construct(closest.closest_point);
+            if (offset < 0)
+                normal = -normal;
+            double length = normal.Norm();
+            if (offset == 0 || !(length > 0) || !std::isfinite(length))
             {
-                intersections.push_back({edge.start, edge.axis, point});
+                Point3m pseudoNormal;
+                if (!_nsdf.TryGetClosestPseudoNormal(closest, pseudoNormal))
+                    continue;
+                normal = vcg::Point3d::Construct(pseudoNormal);
+                length = normal.Norm();
             }
+            if (length > 0 && std::isfinite(length))
+                intersections.push_back({edge.start, edge.axis, point,
+                    Point3m::Construct(normal / length), edge.d0 < 0});
         }
+        _failedIntersections = edges.size() - intersections.size();
         _intersections.swap(intersections);
     }
 
     const std::vector<DualContouring::EdgeIntersection>& DualContouring::GetIntersections() const
     {
         return _intersections;
+    }
+
+    void DualContouring::Reconstruct(CMeshO& output) const
+    {
+        if (_failedIntersections != 0)
+            throw std::runtime_error("DualContouring could not resolve " +
+                std::to_string(_failedIntersections) + " grid edge intersections");
+        const std::size_t maxMeshCount = std::numeric_limits<int>::max();
+        if (_intersections.size() > maxMeshCount / 2)
+            throw std::length_error("DualContouring exceeds the mesh face limit");
+
+        using CellRing = std::array<int, 4>;
+        std::vector<CellRing> rings;
+        rings.reserve(_intersections.size());
+        std::vector<Point3m> positions;
+        std::vector<ContourCell> cells;
+        cells.reserve(_intersections.size());
+        std::unordered_map<Point3i, int, GridCoordHash> cellIds;
+        cellIds.reserve(_intersections.size());
+        std::vector<TetraCell> tetraCells;
+
+        // Build one ring of four cells per edge and accumulate the QEFs.
+        {
+            std::vector<CellQef> qefs;
+            qefs.reserve(_intersections.size());
+            const Point3i cellCount = _nsdf.GetGridSize() - Point3i(1, 1, 1);
+            for (const EdgeIntersection& sample : _intersections)
+            {
+                Point3i u(0, 0, 0), v(0, 0, 0);
+                u[(sample.axis + 1) % 3] = 1;
+                v[(sample.axis + 2) % 3] = 1;
+                // Counterclockwise as seen from the positive end of the grid edge.
+                const std::array<Point3i, 4> cellNodes = {
+                    sample.start - u - v, sample.start - v, sample.start, sample.start - u
+                };
+                CellRing ring;
+                for (int i = 0; i < 4; ++i)
+                {
+                    const Point3i& node = cellNodes[i];
+                    if (node.X() < 0 || node.X() >= cellCount.X() || node.Y() < 0 ||
+                        node.Y() >= cellCount.Y() || node.Z() < 0 || node.Z() >= cellCount.Z())
+                    {
+                        throw std::runtime_error("DualContouring surface reaches the grid boundary");
+                    }
+
+                    const auto insertion = cellIds.try_emplace(node, static_cast<int>(cells.size()));
+                    // try_emplace reports whether this is the first edge of this cell.
+                    if (insertion.second)
+                    {
+                        if (cells.size() == maxMeshCount)
+                            throw std::length_error("DualContouring exceeds the mesh cell limit");
+                        cells.push_back({node});
+                        qefs.push_back({_nsdf.GridNodePosition(node),
+                            _nsdf.GridNodePosition(node + Point3i(1, 1, 1))});
+                    }
+                    const int cellId = insertion.first->second;
+                    ring[i] = cellId;
+                    cells[cellId].edgeMask |= 1u << CellEdgeIndex(sample, node);
+                    qefs[cellId].Add(sample);
+                }
+                rings.push_back(ring);
+            }
+
+            // Regular cells get one QEF vertex. Ambiguous cells are contoured later.
+            const auto& contourTypes = CellContours();
+            int vertexCount = 0;
+            for (ContourCell& cell : cells)
+            {
+                switch (contourTypes[cell.edgeMask])
+                {
+                case CellContour::SingleLoop:
+                    cell.vertex = vertexCount++;
+                    break;
+                case CellContour::Ambiguous:
+                    cell.tetraCell = static_cast<int>(tetraCells.size());
+                    tetraCells.emplace_back();
+                    break;
+                case CellContour::Incomplete:
+                    throw std::runtime_error("DualContouring found incomplete contours on a grid face");
+                }
+            }
+            positions.resize(vertexCount);
+            const int count = static_cast<int>(cells.size());
+            int failedCells = 0;
+#pragma omp parallel for if(count >= 256) reduction(+:failedCells) schedule(static)
+            for (int i = 0; i < count; ++i)
+            {
+                const int vertex = cells[i].vertex;
+                if (vertex != kNoVertex && !qefs[i].Solve(positions[vertex]))
+                    ++failedCells;
+            }
+
+            if (failedCells != 0)
+                throw std::runtime_error("DualContouring could not place a vertex inside a cell");
+        }
+
+        if (tetraCells.empty())
+            cellIds.clear();
+
+        // First connect the regular cells around each grid edge.
+        std::vector<ContourTriangle> triangles;
+        triangles.reserve(2 * _intersections.size());
+        for (std::size_t i = 0; i < _intersections.size(); ++i)
+        {
+            const EdgeIntersection& sample = _intersections[i];
+            const CellRing& cellRing = rings[i];
+            CellRing cellVertices;
+            bool hasAmbiguousCell = false;
+            for (int j = 0; j < 4; ++j)
+            {
+                cellVertices[j] = cells[cellRing[j]].vertex;
+                if (cellVertices[j] == kNoVertex)
+                    hasAmbiguousCell = true;
+            }
+
+            Point3i endNode = sample.start;
+            ++endNode[sample.axis];
+            const Point3m startPoint = _nsdf.GridNodePosition(sample.start);
+            const Point3m endPoint = _nsdf.GridNodePosition(endNode);
+
+            if (hasAmbiguousCell)
+            {
+                // Keep each face arc separate at the boundary of an ambiguous cell.
+                const Point3m edgePoint = InteriorEdgePoint(sample, startPoint, endPoint);
+                const int edgeVertex = AppendContourVertex(positions, edgePoint);
+                for (int j = 0; j < 4; ++j)
+                {
+                    const ContourCell& cell = cells[cellRing[j]];
+                    const int next = (j + 1) % 4;
+                    if (cell.tetraCell != kNoVertex)
+                    {
+                        const int edge = CellEdgeIndex(sample, cell.node);
+                        tetraCells[cell.tetraCell].edgeVertices[edge] = edgeVertex;
+                    }
+                    else if (cellVertices[next] != kNoVertex)
+                    {
+                        AppendEdgeTriangle(triangles, sample.startInside, edgeVertex, cellVertices[j], cellVertices[next]);
+                    }
+                }
+                continue;
+            }
+
+            const vcg::Point3d bottom = vcg::Point3d::Construct(startPoint);
+            const vcg::Point3d top = vcg::Point3d::Construct(endPoint);
+            std::array<vcg::Point3d, 4> vertices;
+            for (int j = 0; j < 4; ++j)
+                vertices[j] = vcg::Point3d::Construct(positions[cellVertices[j]]);
+
+            const double edgeLength = (top - bottom).Norm();
+            const double tolerance = 64 * std::numeric_limits<double>::epsilon() *
+                edgeLength * edgeLength * edgeLength;
+            // A concave corner excludes the diagonal through its two neighbors (Section VI).
+            bool diagonal02 = true;
+            bool diagonal13 = true;
+            for (int j = 0; j < 4 && (diagonal02 || diagonal13); ++j)
+            {
+                const int previous = (j + 3) % 4;
+                const int next = (j + 1) % 4;
+                if (IsConcaveEnvelopeVertex(vertices[previous], vertices[j], vertices[next],
+                        bottom, top, tolerance))
+                {
+                    if (j == 0 || j == 2)
+                        diagonal13 = false;
+                    else
+                        diagonal02 = false;
+                }
+            }
+
+            // Minimum altitude divided by longest side, squared.
+            constexpr double kThinTriangle = 0.05 * 0.05;
+            int diagonalStart = kNoVertex;
+            double shape = 0;
+            if (diagonal02)
+            {
+                diagonalStart = 0;
+                shape = DiagonalShape(vertices, 0);
+            }
+            if (diagonal13)
+            {
+                const double otherShape = DiagonalShape(vertices, 1);
+                if (diagonalStart == kNoVertex || otherShape > shape)
+                {
+                    diagonalStart = 1;
+                    shape = otherShape;
+                }
+            }
+
+            Point3m edgePoint;
+            // A fan also stays in the envelope. Use it for a thin split only if it improves the shape.
+            if (diagonalStart == kNoVertex || shape < kThinTriangle)
+            {
+                edgePoint = InteriorEdgePoint(sample, startPoint, endPoint);
+                if (diagonalStart != kNoVertex && FanShape(vertices, edgePoint) > shape)
+                    diagonalStart = kNoVertex;
+            }
+
+            if (diagonalStart != kNoVertex)
+            {
+                const int a = cellVertices[diagonalStart];
+                const int b = cellVertices[(diagonalStart + 1) % 4];
+                const int c = cellVertices[(diagonalStart + 2) % 4];
+                const int d = cellVertices[(diagonalStart + 3) % 4];
+                AppendEdgeTriangle(triangles, sample.startInside, a, b, c);
+                AppendEdgeTriangle(triangles, sample.startInside, a, c, d);
+            }
+            else
+            {
+                const int edgeVertex = AppendContourVertex(positions, edgePoint);
+                for (int j = 0; j < 4; ++j)
+                {
+                    const int next = (j + 1) % 4;
+                    AppendEdgeTriangle(triangles, sample.startInside, edgeVertex, cellVertices[j], cellVertices[next]);
+                }
+            }
+        }
+
+        // Complete the ambiguous cells using the edge vertices shared with their neighbors.
+        std::unordered_map<Point3i, DiagonalVertices, GridCoordHash> faceVertices;
+        for (const ContourCell& cell : cells)
+        {
+            if (cell.tetraCell != kNoVertex)
+                ContourAmbiguousCell(_nsdf, cell, tetraCells[cell.tetraCell], cells, cellIds,
+                    faceVertices, positions, triangles);
+        }
+
+        if (positions.size() > maxMeshCount || triangles.size() > maxMeshCount)
+            throw std::length_error("DualContouring exceeds the mesh size limit");
+
+        CMeshO mesh;
+        vcg::tri::Allocator<CMeshO>::AddVertices(mesh, positions.size());
+        for (std::size_t i = 0; i < positions.size(); ++i)
+            mesh.vert[i].P() = positions[i];
+        vcg::tri::Allocator<CMeshO>::AddFaces(mesh, triangles.size());
+        for (std::size_t i = 0; i < triangles.size(); ++i)
+        {
+            CFaceO& face = mesh.face[i];
+            const ContourTriangle& triangle = triangles[i];
+            for (int j = 0; j < 3; ++j)
+                face.V(j) = &mesh.vert[triangle[j]];
+        }
+        mesh.updateBoxAndNormals();
+        swap(output, mesh);
+    }
+
+    bool DualContouring::IsConcaveEnvelopeVertex(const vcg::Point3d& previous, const vcg::Point3d& vertex,
+        const vcg::Point3d& next, const vcg::Point3d& bottom, const vcg::Point3d& top, double tolerance)
+    {
+        const double topSide = (vertex - top) * ((previous - top) ^ (next - top));
+        const double bottomSide = (vertex - bottom) * ((next - bottom) ^ (previous - bottom));
+        // Treat a numerically uncertain side test conservatively.
+        return topSide <= tolerance || bottomSide <= tolerance;
     }
 
     std::vector<DualContouring::IntersectedEdge> DualContouring::CollectIntersectedEdges()
@@ -53,10 +769,6 @@ namespace meshoffsetting
                                        const ClosestPointResult* closest0)
         {
             const Scalarm d0 = distance - offset;
-            if (d0 == 0)
-            {
-                return;
-            }
 
             // The positive directions visit each grid edge exactly once.
             for (int axis = 0; axis < 3; ++axis)
@@ -71,7 +783,8 @@ namespace meshoffsetting
                 }
 
                 const Scalarm d1 = endDistance - offset;
-                if (HaveOppositeSigns(d0, d1))
+                // Classify nodes exactly on the surface consistently as outside.
+                if ((d0 < 0) != (d1 < 0))
                 {
                     const auto* closest1 = closest0 ? _nsdf.FindStoredClosestPoint(end) : nullptr;
                     edges.push_back({start, axis, d0, d1, closest0, closest1});
@@ -187,19 +900,19 @@ namespace meshoffsetting
     }
 
     bool DualContouring::SolveEdgeIntersectionUseAnalyticalSolution(
-        const IntersectedEdge& edge, int faceId, Point3m& intersection) const
+        const IntersectedEdge& edge, int faceId, Point3m& intersection, ClosestPointResult* closest) const
     {
         Point3i end = edge.start;
         ++end[edge.axis];
         return TrySolveEdgeIntersectionAnalytically(
             _nsdf.GridNodePosition(edge.start), _nsdf.GridNodePosition(end),
-            edge.d0, edge.d1, faceId, intersection);
+            edge.d0, edge.d1, faceId, intersection, closest);
     }
 
     bool DualContouring::SolveEdgeIntersectionUseBisectionSearch(
-        const IntersectedEdge& edge, Point3m& intersection) const
+        const IntersectedEdge& edge, Point3m& intersection, ClosestPointResult* closest) const
     {
-        if (!HaveOppositeSigns(edge.d0, edge.d1))
+        if ((edge.d0 < 0) == (edge.d1 < 0))
             return false;
 
         struct Sample
@@ -227,24 +940,37 @@ namespace meshoffsetting
         ++end[edge.axis];
         Sample left = makeEndpoint(edge.start, edge.d0, edge.closest0);
         Sample right = makeEndpoint(end, edge.d1, edge.closest1);
+        const auto accept = [&](const Sample& sample)
+        {
+            intersection = sample.position;
+            if (closest)
+                *closest = sample.closest;
+            return true;
+        };
+        if (left.value == 0)
+            return accept(left);
+        if (right.value == 0)
+            return accept(right);
 
         const Scalarm offset = _nsdf.GetOffsetDistance();
         for (int iter = 0; iter < 64; ++iter)
         {
             Sample middle{left.position + (right.position - left.position) * Scalarm(0.5), 0, {}};
             if (middle.position == left.position || middle.position == right.position)
-                break;
+            {
+                // The stored coordinates cannot represent a point between these endpoints.
+                const Sample& best = std::abs(left.value) <= std::abs(right.value) ? left : right;
+                const Scalarm step = right.position[edge.axis] - left.position[edge.axis];
+                return std::abs(best.value) <= kIntersectionTolerance + step && accept(best);
+            }
 
             Scalarm distance = 0;
             if (!_nsdf.QuerySignedDistance(middle.position, distance, middle.closest))
                 return false;
 
             middle.value = distance - offset;
-            if (std::abs(middle.value) <= epsilon)
-            {
-                intersection = middle.position;
-                return true;
-            }
+            if (std::abs(middle.value) <= kIntersectionTolerance)
+                return accept(middle);
 
             if ((middle.value < 0) == (left.value < 0))
                 left = middle;
@@ -254,7 +980,7 @@ namespace meshoffsetting
             int faceId = -1;
             if (isSameTriangle(&left.closest, &right.closest, faceId) &&
                 TrySolveEdgeIntersectionAnalytically(left.position, right.position,
-                    left.value, right.value, faceId, intersection))
+                    left.value, right.value, faceId, intersection, closest))
             {
                 return true;
             }
@@ -265,7 +991,7 @@ namespace meshoffsetting
 
     bool DualContouring::TrySolveEdgeIntersectionAnalytically(
         const Point3m& start, const Point3m& end, Scalarm f0, Scalarm f1,
-        int faceId, Point3m& intersection) const
+        int faceId, Point3m& intersection, ClosestPointResult* closest) const
     {
         if (faceId < 0 || static_cast<std::size_t>(faceId) >= _mesh.face.size() || !HaveOppositeSigns(f0, f1))
             return false;
@@ -293,9 +1019,13 @@ namespace meshoffsetting
                     return false;
                 const Point3m point = Point3m::Construct(origin + a + (b - a) * t);
                 Scalarm distance = 0;
-                if (!_nsdf.QuerySignedDistance(point, distance) || std::abs(distance - offset) > epsilon)
+                ClosestPointResult hit;
+                if (!_nsdf.QuerySignedDistance(point, distance, hit) ||
+                    std::abs(distance - offset) > kIntersectionTolerance)
                     return false;
                 intersection = point;
+                if (closest)
+                    *closest = hit;
                 return true;
             };
 
@@ -383,10 +1113,11 @@ namespace meshoffsetting
             const vcg::Point3d right = atEnd ? last : first + direction * *cut;
             const Point3m point = atEnd ? end : Point3m::Construct(origin + right);
             Scalarm rightValue = f1;
+            ClosestPointResult hit;
             if (!atEnd)
             {
                 Scalarm distance = 0;
-                if (!_nsdf.QuerySignedDistance(point, distance))
+                if (!_nsdf.QuerySignedDistance(point, distance, hit))
                     return false;
                 rightValue = distance - offset;
             }
@@ -396,8 +1127,15 @@ namespace meshoffsetting
                 const ClosestFeature region = ClassifyTriangleRegion(triangle, normal, (left + right) * 0.5);
                 return solveRegion(left, right, leftValue, rightValue, region);
             }
-            if (std::abs(rightValue) <= epsilon)
+            if (std::abs(rightValue) <= kIntersectionTolerance)
             {
+                if (closest)
+                {
+                    Scalarm distance = 0;
+                    if (atEnd && !_nsdf.QuerySignedDistance(point, distance, hit))
+                        return false;
+                    *closest = hit;
+                }
                 intersection = point;
                 return true;
             }

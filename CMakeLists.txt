@@ -31,17 +31,12 @@ set(MESHOFFSET_HEADERS
 	MeshOffsetting/include/NarrowBandSDF.h
 	MeshOffsetting/include/SlicerSDF.h
 	MeshOffsetting/FCPW/FCPWPointTriangleDistance.h
-	MeshOffsetting/Test/Test.h
 )
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting/include/Hollowing.h")
-	list(APPEND MESHOFFSET_HEADERS MeshOffsetting/include/Hollowing.h)
-endif()
 
 add_executable(MeshOffset
 	${MESHOFFSET_SOURCES}
 	${MESHOFFSET_HEADERS}
 )
-set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT MeshOffset)
 
 source_group(
 	TREE "${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting"
@@ -55,6 +50,7 @@ target_include_directories(MeshOffset
 		"${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting"
 		"${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting/include"
 		"${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting/FCPW"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Hollowing"
 )
 
 target_compile_features(MeshOffset PRIVATE cxx_std_20)
@@ -168,10 +164,29 @@ FetchContent_MakeAvailable(meshoffset_fcpw_dependency)
 target_sources(MeshOffset PRIVATE "${VCGLIB_PLY_SOURCE}")
 source_group("Third Party" FILES "${VCGLIB_PLY_SOURCE}")
 
+set(mesh_offset_local_deps "${CMAKE_CURRENT_SOURCE_DIR}/build/slice-deps")
+find_package(OpenVDB CONFIG QUIET PATHS "${mesh_offset_local_deps}")
+if(NOT TARGET OpenVDB::openvdb)
+	find_path(MESHOFFSET_OPENVDB_MODULE_DIR
+		NAMES FindOpenVDB.cmake
+		HINTS "${OpenVDB_ROOT}" ENV OpenVDB_ROOT
+		PATHS "${mesh_offset_local_deps}"
+		PATH_SUFFIXES lib/cmake/OpenVDB lib64/cmake/OpenVDB
+	)
+	if(MESHOFFSET_OPENVDB_MODULE_DIR)
+		list(PREPEND CMAKE_MODULE_PATH "${MESHOFFSET_OPENVDB_MODULE_DIR}")
+		get_filename_component(mesh_offset_openvdb_prefix
+			"${MESHOFFSET_OPENVDB_MODULE_DIR}/../../.." ABSOLUTE)
+		list(PREPEND CMAKE_PREFIX_PATH "${mesh_offset_openvdb_prefix}")
+	endif()
+	find_package(OpenVDB MODULE REQUIRED COMPONENTS openvdb)
+endif()
+
 target_link_libraries(MeshOffset
 	PRIVATE
 		MeshOffsetting::VCGLib
 		fcpw
+		OpenVDB::openvdb
 )
 
 find_package(OpenMP QUIET)
@@ -181,3 +196,6 @@ endif()
 if(OpenMP_CXX_FOUND)
 	target_link_libraries(MeshOffset PRIVATE OpenMP::OpenMP_CXX)
 endif()
+
+add_subdirectory(Hollowing)
+set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Hollowing)

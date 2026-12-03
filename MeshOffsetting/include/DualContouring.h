@@ -34,20 +34,29 @@ namespace meshoffsetting
 			Point3i start;
 			int axis;
 			Point3m position;
+			Point3m normal{0, 0, 0};
+			bool startInside = false;
 		};
 
 		DualContouring(const NarrowBandSDF& field);
 
 	public:
 		void Build();
+		void Reconstruct(CMeshO& output) const;
 		const std::vector<EdgeIntersection>& GetIntersections() const;
 		std::vector<IntersectedEdge> CollectIntersectedEdges();
 		bool isSameTriangle(const IntersectedEdge& edge, int& faceId) const;
 		void AppendFeatureVertices(std::set<int>& feature_pts, const ClosestPointResult* closest) const;
 		bool SolveEdgeIntersectionUseAnalyticalSolution(
-			const IntersectedEdge& edge, int faceId, Point3m& intersection) const;
-		bool SolveEdgeIntersectionUseBisectionSearch(const IntersectedEdge& edge, Point3m& intersection) const;
+			const IntersectedEdge& edge, int faceId, Point3m& intersection,
+			ClosestPointResult* closest = nullptr) const;
+		bool SolveEdgeIntersectionUseBisectionSearch(const IntersectedEdge& edge,
+			Point3m& intersection, ClosestPointResult* closest = nullptr) const;
 	private:
+		static constexpr Scalarm kIntersectionTolerance = Scalarm(1e-5);
+		struct CellQef;
+		static bool IsConcaveEnvelopeVertex(const vcg::Point3d& previous, const vcg::Point3d& vertex,
+			const vcg::Point3d& next, const vcg::Point3d& bottom, const vcg::Point3d& top, double tolerance);
 		static bool HaveOppositeSigns(Scalarm a, Scalarm b);
 		static ClosestFeature ClassifyTriangleRegion(const vcg::Triangle3<double>& triangle,
 		                                            const vcg::Point3d& normal,
@@ -56,11 +65,12 @@ namespace meshoffsetting
 		                    int& faceId) const;
 		bool TrySolveEdgeIntersectionAnalytically(
 			const Point3m& start, const Point3m& end, Scalarm f0, Scalarm f1,
-			int faceId, Point3m& intersection) const;
+			int faceId, Point3m& intersection, ClosestPointResult* closest) const;
 
 		const NarrowBandSDF& _nsdf;
 		CMeshO _mesh;
 		std::vector<EdgeIntersection> _intersections;
+		std::size_t _failedIntersections = 0;
 	};
 }
 #endif

@@ -1,4 +1,5 @@
 #include "SurfaceReconstruction.h"
+#include "DualContouring.h"
 namespace meshoffsetting
 {
 	void SurfaceReconstruction::Reconstruct(
@@ -6,6 +7,13 @@ namespace meshoffsetting
 		ReconstructType type,
 		CMeshO& output)
 	{
+		if (type == ReconstructType::DC)
+		{
+			DualContouring(field).Reconstruct(output);
+		}
+		else
+		{
 
+		}
 	}
 }
