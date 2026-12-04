@@ -12,7 +12,9 @@ set(MESHOFFSET_SOURCES
 	MeshOffsetting/src/SSVH.cpp
 	MeshOffsetting/src/FCPWClosestPointQuery.cpp
 	MeshOffsetting/src/DualContouring.cpp
+	MeshOffsetting/src/OptimizationDC.cpp
 	MeshOffsetting/src/SurfaceReconstruction.cpp
+	MeshOffsetting/src/OpenVDBReconstruction.cpp
 	MeshOffsetting/src/CMeshO.cpp
 	MeshOffsetting/src/UniformGrid.cpp
 	MeshOffsetting/src/NarrowBandSDF.cpp
@@ -23,7 +25,9 @@ set(MESHOFFSET_HEADERS
 	MeshOffsetting/include/SSVH.h
 	MeshOffsetting/include/FCPWClosestPointQuery.h
 	MeshOffsetting/include/DualContouring.h
+	MeshOffsetting/include/OptimizationDC.h
 	MeshOffsetting/include/SurfaceReconstruction.h
+	MeshOffsetting/src/OffsetReconstructionBackends.h
 	MeshOffsetting/include/base_type.h
 	MeshOffsetting/include/CMeshO.h
 	MeshOffsetting/include/Tolerance.h
@@ -204,6 +208,35 @@ target_link_libraries(MeshOffset
 		OpenVDB::openvdb
 )
 
+# Windows Boost installations can put their package config under lib64-msvc-*.
+if(Boost_INCLUDE_DIR AND NOT Boost_DIR)
+	file(GLOB boost_config_dirs LIST_DIRECTORIES TRUE "${Boost_INCLUDE_DIR}/lib*/cmake/Boost-*")
+	if(boost_config_dirs)
+		find_package(Boost 1.74 CONFIG QUIET HINTS ${boost_config_dirs})
+	endif()
+endif()
+
+set(CGAL_DISABLE_GMP ON)
+find_package(CGAL 6.2 CONFIG QUIET
+	HINTS "${CMAKE_CURRENT_SOURCE_DIR}/out/reconstruction-deps/CGAL-6.2.1")
+if(CGAL_FOUND)
+	if(NOT TARGET TBB::tbb)
+		find_package(TBB REQUIRED COMPONENTS tbb)
+	endif()
+	add_library(meshoffset_cgal_dc STATIC MeshOffsetting/src/CGALReconstruction.cpp)
+	target_compile_features(meshoffset_cgal_dc PRIVATE cxx_std_20)
+	target_include_directories(meshoffset_cgal_dc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting/include")
+	target_compile_definitions(meshoffset_cgal_dc PRIVATE MESHLAB_SCALAR=float CGAL_LINKED_WITH_TBB NOMINMAX)
+	target_link_libraries(meshoffset_cgal_dc PRIVATE CGAL::CGAL TBB::tbb MeshOffsetting::VCGLib)
+	if(MSVC)
+		target_compile_options(meshoffset_cgal_dc PRIVATE /bigobj)
+	endif()
+	target_compile_definitions(MeshOffset PRIVATE MESHOFFSET_HAS_CGAL_DC)
+	target_link_libraries(MeshOffset PRIVATE meshoffset_cgal_dc)
+else()
+	message(STATUS "CGAL DC is unavailable. Set CGAL_DIR to CGAL 6.2 or newer to enable it.")
+endif()
+
 find_package(OpenMP QUIET)
 if(WIN32 AND NOT MSVC)
 	target_link_libraries(MeshOffset PRIVATE gdiplus)
@@ -212,5 +245,30 @@ if(OpenMP_CXX_FOUND)
 	target_link_libraries(MeshOffset PRIVATE OpenMP::OpenMP_CXX)
 endif()
 
+function(meshoffset_copy_openvdb_runtime target)
+	if(NOT WIN32 OR NOT OpenVDB_openvdb_LIBRARY OR NOT Tbb_tbb_LIBRARY_RELEASE)
+		return()
+	endif()
+	get_filename_component(openvdb_lib_dir "${OpenVDB_openvdb_LIBRARY}" DIRECTORY)
+	get_filename_component(tbb_lib_dir "${Tbb_tbb_LIBRARY_RELEASE}" DIRECTORY)
+	set(openvdb_dll "${openvdb_lib_dir}/../bin/openvdb.dll")
+	set(tbb_dll "${tbb_lib_dir}/../bin/tbb12.dll")
+	if(EXISTS "${openvdb_dll}" AND EXISTS "${tbb_dll}")
+		set(runtime_dlls "${openvdb_dll}" "${tbb_dll}")
+		if(Tbb_tbb_LIBRARY_DEBUG)
+			get_filename_component(tbb_debug_lib_dir "${Tbb_tbb_LIBRARY_DEBUG}" DIRECTORY)
+			set(tbb_debug_dll "${tbb_debug_lib_dir}/../bin/tbb12_debug.dll")
+			if(EXISTS "${tbb_debug_dll}")
+				list(APPEND runtime_dlls "$<$<CONFIG:Debug>:${tbb_debug_dll}>")
+			endif()
+		endif()
+		add_custom_command(TARGET ${target} POST_BUILD
+			COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+				${runtime_dlls} "$<TARGET_FILE_DIR:${target}>"
+			COMMAND_EXPAND_LISTS VERBATIM)
+	endif()
+endfunction()
+
+meshoffset_copy_openvdb_runtime(MeshOffset)
 add_subdirectory(Hollowing)
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Hollowing)

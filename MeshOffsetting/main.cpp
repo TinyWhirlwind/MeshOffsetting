@@ -62,8 +62,9 @@ int main()
     int n_layer = (mesh.bbox.max.Z() - mesh.bbox.min.Z())/ layer_thickness;
     Point3m width = mesh.bbox.max - mesh.bbox.min;
     auto start_time = std::chrono::steady_clock::now();
-    NarrowBandSDF sdf(mesh, offset_dis, 1000, 8);
-    SurfaceReconstruction::Reconstruct(sdf, ReconstructType::DC, point_cloud);
+    //NarrowBandSDF sdf(mesh, offset_dis, 1000, 8);
+    //SurfaceReconstruction::Reconstruct(sdf, ReconstructType::DC, point_cloud);
+    SurfaceReconstruction::Reconstruct(mesh, offset_dis, 1000, OffsetReconstructionMethod::OptimizationDC, point_cloud);
     //std::vector<DualContouring::EdgeIntersection> result = dc.GetIntersections();
     auto end_time = std::chrono::steady_clock::now();
     std::chrono::duration<double> elapsed_time = end_time - start_time;

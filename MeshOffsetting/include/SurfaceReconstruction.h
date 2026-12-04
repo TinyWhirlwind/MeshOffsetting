@@ -16,10 +16,20 @@ namespace meshoffsetting
 		MC
 	};
 
+	enum class OffsetReconstructionMethod
+	{
+		PaperDC,
+		OpenVDB,
+		CGALDC,
+		OptimizationDC
+	};
+
 	class SurfaceReconstruction
 	{
 	public:
 		static void Reconstruct(const NarrowBandSDF& field, ReconstructType type, CMeshO& output);
+		static void Reconstruct(const CMeshO& input, Scalarm offset, int gridNodeCount,
+			OffsetReconstructionMethod method, CMeshO& output);
 	};
 }
 #endif
