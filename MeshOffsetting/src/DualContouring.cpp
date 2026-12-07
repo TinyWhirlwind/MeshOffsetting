@@ -318,7 +318,7 @@ namespace meshoffsetting
             ++sampleCount;
         }
 
-        bool Solve(Point3m& vertex, const NarrowBandSDF& field, const Rules* rules) const
+        bool Solve(Point3m& vertex, const NarrowBandSDF& field) const
         {
             Eigen::Vector3d lower, upper;
             for (int axis = 0; axis < 3; ++axis)
@@ -336,10 +336,8 @@ namespace meshoffsetting
             // Keep the mass point coordinate along weakly constrained directions.
             constexpr double weakDirectionRatio = 0.01;
             const double eigenvalueTolerance = normalMatrix.trace() * weakDirectionRatio;
-            double anchorWeight = 0.0;
             const auto solveActiveSet = [&](int activeSet, Eigen::Vector3d& point)
             {
-                const bool unconstrained = activeSet == 0;
                 Eigen::Vector3d anchor = massPoint;
                 Eigen::Matrix3d matrix = normalMatrix;
                 std::array<bool, 3> fixed{};
@@ -362,15 +360,13 @@ namespace meshoffsetting
                 const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(matrix);
                 if (solver.info() != Eigen::Success)
                     return false;
-                if (rules && unconstrained)
-                    anchorWeight = rules->QefAnchorWeight(solver.eigenvalues()[1], sampleCount);
                 point = anchor;
                 for (int i = 0; i < 3; ++i)
                 {
                     if (solver.eigenvalues()[i] > eigenvalueTolerance)
                     {
                         const auto direction = solver.eigenvectors().col(i);
-                        point += direction * (direction.dot(residual) / (solver.eigenvalues()[i] + anchorWeight));
+                        point += direction * (direction.dot(residual) / solver.eigenvalues()[i]);
                     }
                 }
                 return point.allFinite() && (point.array() >= lower.array()).all() &&
@@ -385,10 +381,7 @@ namespace meshoffsetting
             else if (!solveActiveSet(0, best))
             {
                 // The constrained minimum lies on a face, edge, or corner of the inset box.
-                const auto error = [&](const Eigen::Vector3d& p)
-                {
-                    return p.dot(normalMatrix * p - 2 * rhs) + anchorWeight * (p - massPoint).squaredNorm();
-                };
+                const auto error = [&](const Eigen::Vector3d& p) { return p.dot(normalMatrix * p - 2 * rhs); };
                 best = massPoint;
                 double bestError = error(best);
                 for (int activeSet = 1; activeSet < 27; ++activeSet)
@@ -441,17 +434,6 @@ namespace meshoffsetting
     DualContouring::DualContouring(const NarrowBandSDF& field):
         _nsdf(field),
         _mesh(field.GetMesh())
-    {
-        Initialize();
-    }
-
-    DualContouring::DualContouring(const NarrowBandSDF& field, const Rules& rules):
-        _nsdf(field), _rules(&rules), _mesh(field.GetMesh())
-    {
-        Initialize();
-    }
-
-    void DualContouring::Initialize()
     {
         _mesh.vert.EnableVFAdjacency();
         _mesh.face.EnableVFAdjacency();
@@ -663,7 +645,7 @@ namespace meshoffsetting
 #pragma omp parallel for if(count >= 256) reduction(+:failedCells) schedule(static)
             for (int i = 0; i < count; ++i)
             {
-                if (!qefs[i].Solve(positions[i], _nsdf, _rules))
+                if (!qefs[i].Solve(positions[i], _nsdf))
                     ++failedCells;
             }
 
@@ -786,9 +768,7 @@ namespace meshoffsetting
             }
 
             int diagonalStart = diagonal02 ? 0 : diagonal13 ? 1 : kNoVertex;
-            if (_rules)
-                diagonalStart = _rules->ChooseSplit(sample, vertices, diagonal02, diagonal13);
-            else if (diagonalStart != kNoVertex)
+            if (diagonalStart != kNoVertex)
                 diagonalStart = ChooseFaceSplit(_nsdf, sample, vertices, startPoint, endPoint,
                     diagonalStart, diagonal02 && diagonal13);
 
@@ -1126,15 +1106,6 @@ namespace meshoffsetting
         for (int iter = 0; iter < 64; ++iter)
         {
             Sample middle{left.position + (right.position - left.position) * Scalarm(0.5), 0, {}};
-            if (iter == 0 && _rules)
-            {
-                const double t = _rules->BisectionSeed(left.value, right.value);
-                const int axis = edge.axis;
-                const Scalarm position = static_cast<Scalarm>(std::lerp(
-                    static_cast<double>(left.position[axis]), static_cast<double>(right.position[axis]), t));
-                if (position > left.position[axis] && position < right.position[axis])
-                    middle.position[axis] = position;
-            }
             if (middle.position == left.position || middle.position == right.position)
             {
                 // The stored coordinates cannot represent a point between these endpoints.

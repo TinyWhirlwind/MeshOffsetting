@@ -13,12 +13,9 @@
 
 #include <array>
 #include <set>
-#include <span>
 #include <vector>
 namespace meshoffsetting
 {
-	class OptimizationDC;
-
 	class DualContouring
 	{
 	public:
@@ -82,21 +79,6 @@ namespace meshoffsetting
 		bool SolveEdgeIntersectionUseBisectionSearch(const IntersectedEdge& edge,
 			Point3m& intersection, ClosestPointResult* closest = nullptr) const;
 	private:
-		friend class OptimizationDC;
-		struct Rules
-		{
-			virtual ~Rules() = default;
-			virtual double BisectionSeed(Scalarm left, Scalarm right) const = 0;
-			virtual bool PlaceCellVertex(std::span<const Point3m> crossings, const Point3m& minimum,
-				const Point3m& maximum, bool singlePatch, Point3m& vertex) const = 0;
-			virtual int ChooseSplit(const EdgeIntersection& sample, const std::array<vcg::Point3d, 4>& corners,
-				const Point3m& edgePoint, bool diagonal02, bool diagonal13) const = 0;
-			virtual void VerifyAuxiliaryTriangle(const Point3m& a, const Point3m& b, const Point3m& c) const = 0;
-		};
-
-		DualContouring(const NarrowBandSDF& field, const Rules& rules);
-		void Initialize();
-
 		static constexpr Scalarm kIntersectionTolerance = Scalarm(1e-5);
 		struct CellQef;
 		static bool IsConcaveEnvelopeVertex(const vcg::Point3d& previous, const vcg::Point3d& vertex,
@@ -136,7 +118,6 @@ namespace meshoffsetting
 			Point3m& intersection, ClosestPointResult* closest) const;
 
 		const NarrowBandSDF& _nsdf;
-		const Rules* _rules = nullptr;
 		CMeshO _mesh;
 		std::vector<EdgeIntersection> _intersections;
 		std::size_t _failedIntersections = 0;

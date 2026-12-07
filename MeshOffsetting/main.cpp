@@ -6,6 +6,7 @@
 #include <wrap/io_trimesh/import_stl.h>
 #include <wrap/io_trimesh/import_obj.h>
 #include <vcg/complex/algorithms/clean.h>
+#include <vcg/complex/algorithms/stat.h>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -49,6 +50,7 @@ int main()
     vcg::tri::Clean<CMeshO>::RemoveUnreferencedVertex(mesh);
     vcg::tri::Allocator<CMeshO>::CompactEveryVector(mesh);*/
     mesh.updateBoxAndNormals();
+    Scalarm average_edge = vcg::tri::Stat<CMeshO>::ComputeFaceEdgeLengthAverage(mesh);
     /*mesh.face.EnableMark();
     vcg::tri::InitFaceIMark(mesh);
     std::vector<CFaceO*> intersectFaces;
@@ -57,14 +59,25 @@ int main()
     {
         std::cout << "没有自相交" << std::endl;
     }*/
-    Scalarm offset_dis = - 0.1;
+    Scalarm offset_dis = -0.2;
     Scalarm layer_thickness = 0.02;
     int n_layer = (mesh.bbox.max.Z() - mesh.bbox.min.Z())/ layer_thickness;
     Point3m width = mesh.bbox.max - mesh.bbox.min;
     auto start_time = std::chrono::steady_clock::now();
     //NarrowBandSDF sdf(mesh, offset_dis, 1000, 8);
     //SurfaceReconstruction::Reconstruct(sdf, ReconstructType::DC, point_cloud);
-    SurfaceReconstruction::Reconstruct(mesh, offset_dis, 1000, OffsetReconstructionMethod::OptimizationDC, point_cloud);
+    static Scalarm MAX_OVERSAMPL = 8.0;
+    static Scalarm MIN_SAMPLES_IN_WALL = 1.0;
+    Scalarm max_axis = std::max({ width.X(), width.Y(), width.Z() });
+    Scalarm appro_count = max_axis / average_edge + 1;
+    Scalarm grid_node_count = std::max(appro_count, max_axis / std::abs(offset_dis) + 1);
+    Scalarm average_cell_width = std::max(1 / (grid_node_count - 1), 1 / MAX_OVERSAMPL);
+    average_cell_width = std::min(std::abs(offset_dis)/ MIN_SAMPLES_IN_WALL, average_cell_width);
+    grid_node_count = (int)1 / average_cell_width * max_axis;
+    std::cout << "average_cell_width: " << average_cell_width << "\n";
+    std::cout << "grid_node_count: " << grid_node_count << "\n";
+	static Scalarm interpolation_tolerance = average_cell_width * 0.5;
+    SurfaceReconstruction::Reconstruct(mesh, offset_dis, grid_node_count, OffsetReconstructionMethod::OpenVDB, point_cloud);
     //std::vector<DualContouring::EdgeIntersection> result = dc.GetIntersections();
     auto end_time = std::chrono::steady_clock::now();
     std::chrono::duration<double> elapsed_time = end_time - start_time;

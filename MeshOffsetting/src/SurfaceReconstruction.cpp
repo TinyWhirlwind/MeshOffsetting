@@ -1,7 +1,6 @@
 #include "SurfaceReconstruction.h"
 #include "DualContouring.h"
 #include "OffsetReconstructionBackends.h"
-#include "OptimizationDC.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -31,12 +30,6 @@ namespace meshoffsetting
 			throw std::invalid_argument("Offset reconstruction requires triangles, a finite offset and at least four grid nodes");
 
 		constexpr int blockWidth = 8;
-		if (method == OffsetReconstructionMethod::OptimizationDC)
-		{
-			const NarrowBandSDF field(input, offset, gridNodeCount, blockWidth);
-			OptimizationDC::Reconstruct(field, output);
-			return;
-		}
 		if (method == OffsetReconstructionMethod::PaperDC)
 		{
 			const NarrowBandSDF field(input, offset, gridNodeCount, blockWidth);

@@ -20,8 +20,7 @@ namespace meshoffsetting
 	{
 		PaperDC,
 		OpenVDB,
-		CGALDC,
-		OptimizationDC
+		CGALDC
 	};
 
 	class SurfaceReconstruction

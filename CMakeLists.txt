@@ -12,7 +12,6 @@ set(MESHOFFSET_SOURCES
 	MeshOffsetting/src/SSVH.cpp
 	MeshOffsetting/src/FCPWClosestPointQuery.cpp
 	MeshOffsetting/src/DualContouring.cpp
-	MeshOffsetting/src/OptimizationDC.cpp
 	MeshOffsetting/src/SurfaceReconstruction.cpp
 	MeshOffsetting/src/OpenVDBReconstruction.cpp
 	MeshOffsetting/src/CMeshO.cpp
@@ -25,7 +24,6 @@ set(MESHOFFSET_HEADERS
 	MeshOffsetting/include/SSVH.h
 	MeshOffsetting/include/FCPWClosestPointQuery.h
 	MeshOffsetting/include/DualContouring.h
-	MeshOffsetting/include/OptimizationDC.h
 	MeshOffsetting/include/SurfaceReconstruction.h
 	MeshOffsetting/src/OffsetReconstructionBackends.h
 	MeshOffsetting/include/base_type.h
