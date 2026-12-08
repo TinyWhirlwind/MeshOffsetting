@@ -19,8 +19,7 @@ namespace meshoffsetting
 	enum class OffsetReconstructionMethod
 	{
 		PaperDC,
-		OpenVDB,
-		CGALDC
+		OpenVDB
 	};
 
 	class SurfaceReconstruction

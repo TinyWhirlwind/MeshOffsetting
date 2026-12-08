@@ -203,7 +203,6 @@ target_link_libraries(MeshOffset
 	PRIVATE
 		MeshOffsetting::VCGLib
 		fcpw
-		OpenVDB::openvdb
 )
 
 # Windows Boost installations can put their package config under lib64-msvc-*.
@@ -267,6 +266,5 @@ function(meshoffset_copy_openvdb_runtime target)
 	endif()
 endfunction()
 
-meshoffset_copy_openvdb_runtime(MeshOffset)
 add_subdirectory(Hollowing)
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Hollowing)

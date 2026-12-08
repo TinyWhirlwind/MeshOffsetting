@@ -1,30 +1,41 @@
 #include "OffsetReconstructionBackends.h"
-#include "Hollowing.h"
+#include "DualContouring.h"
 
-#include <stdexcept>
+#include <cmath>
+#include <cstddef>
+#include <vector>
 
 namespace meshoffsetting::detail
 {
-    CMeshO ReconstructOpenVDB(const CMeshO& input, Scalarm offset, Scalarm voxelSize)
+    CMeshO ReconstructOpenVDB(const NarrowBandSDF& field)
     {
-        constexpr float band = 3.0f;
-        const auto params = MeshToGridParams{}
-            .voxel_scale(1.0f / voxelSize)
-            .exterior_bandwidth(band)
-            .interior_bandwidth(band);
+        std::vector<DualContouring::EdgeIntersection> intersections;
+        {
+            const auto edges = DualContouring::CollectIntersectedEdges(field);
+            intersections.resize(edges.size());
+            constexpr std::ptrdiff_t parallelEdgeThreshold = 16384;
+            const auto edgeCount = static_cast<std::ptrdiff_t>(edges.size());
+#pragma omp parallel for if(edgeCount >= parallelEdgeThreshold) schedule(static)
+            for (std::ptrdiff_t i = 0; i < edgeCount; ++i)
+            {
+                const auto& edge = edges[i];
+                Point3i end = edge.start;
+                ++end[edge.axis];
+                Point3m point = field.GridNodePosition(edge.start);
+                const auto endPoint = field.GridNodePosition(end);
 
-        CMeshO mesh(input);
-        mesh.face.EnableFFAdjacency();
-        const auto grid = mesh_to_grid(mesh, params);
-        if (!grid)
-            throw std::runtime_error("OpenVDB could not voxelize the input mesh");
+                // Edge values are already relative to the requested isovalue.
+                const double d0 = edge.d0;
+                const double t = d0 / (d0 - edge.d1);
+                point[edge.axis] = static_cast<Scalarm>(std::lerp(
+                    static_cast<double>(point[edge.axis]), static_cast<double>(endPoint[edge.axis]), t));
+                intersections[i] = {edge.start, edge.axis, point, {0, 0, 0}, edge.d0 < 0};
+            }
+        }
 
-        const float offsetVoxels = offset / voxelSize;
-        const auto sdf = redistance_grid(*grid, 0.0f,
-            band + std::max(0.0f, offsetVoxels), band + std::max(0.0f, -offsetVoxels));
-        if (!sdf)
-            throw std::runtime_error("OpenVDB could not rebuild the signed distance field");
-
-        return grid_to_mesh(*sdf, offset);
+        CMeshO output;
+        DualContouring::ReconstructFromIntersections(field, intersections, output,
+            DualContouring::VertexPlacement::EdgeMean);
+        return output;
     }
 }

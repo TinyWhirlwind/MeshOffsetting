@@ -69,8 +69,12 @@ namespace meshoffsetting
 		void Build();
 		void Reconstruct(CMeshO& output, VertexPlacement placement = VertexPlacement::Qef,
 			PolygonMesh* polygons = nullptr) const;
+		static void ReconstructFromIntersections(const NarrowBandSDF& field,
+			const std::vector<EdgeIntersection>& intersections, CMeshO& output,
+			VertexPlacement placement, PolygonMesh* polygons = nullptr);
 		const std::vector<EdgeIntersection>& GetIntersections() const;
 		std::vector<IntersectedEdge> CollectIntersectedEdges();
+		static std::vector<IntersectedEdge> CollectIntersectedEdges(const NarrowBandSDF& field);
 		bool isSameTriangle(const IntersectedEdge& edge, CommonTriangle& common) const;
 		void AppendFeatureVertices(std::set<int>& feature_pts, const ClosestPointResult* closest) const;
 		bool SolveEdgeIntersectionUseAnalyticalSolution(
@@ -115,6 +119,9 @@ namespace meshoffsetting
 			const vcg::Point3d& start, const vcg::Point3d& end, Scalarm f0, Scalarm f1,
 			const CFaceO& face, ClosestFeature startRegion, Point3m& intersection, ClosestPointResult* closest) const;
 		bool SolveZeroOffsetIntersection(const IntersectedEdge& edge, int leftFace, int rightFace,
+			Point3m& intersection, ClosestPointResult* closest) const;
+		bool RecoverStalledEdgeIntersection(const IntersectedEdge& edge,
+			const Point3m& left, const Point3m& right, int nearestFace,
 			Point3m& intersection, ClosestPointResult* closest) const;
 
 		const NarrowBandSDF& _nsdf;

@@ -13,6 +13,9 @@ x86/
 out/
 build/
 
+# Local model data
+/MeshOffsetting/model/
+
 # Intermediate files
 *.obj
 *.pch
