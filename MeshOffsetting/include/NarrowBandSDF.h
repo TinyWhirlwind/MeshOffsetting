@@ -59,6 +59,11 @@ namespace meshoffsetting
 
         template <class Visitor>
         void ForEachStoredNodeDistance(Visitor&& visitor) const;
+        template <class Visitor>
+        void ForEachIntersectedEdge(Visitor&& visitor) const
+        {
+            _grid.ForEachIntersectedEdge(_offset_distance, visitor);
+        }
         // Returns false when the closest-point cache was disabled at construction.
         template <class Visitor>
         bool ForEachStoredNodeWithClosestPoint(Visitor&& visitor) const;
@@ -70,7 +75,9 @@ namespace meshoffsetting
         void AngleWeightedPseudoNormal(CVertexO* v,Point3m& normal) const;
         void AngleWeightedPseudoNormal(const CFaceO* f,int edge_id, Point3m& normal) const;
         void SubdivideBlock(const Point3i& min_node, const Point3i& max_node,int depth);
-        int CheckSign(const ClosestPointResult& query_result,const Point3m& center,bool& is_valid) const;
+        bool RefineFoldEdgeClosestPoint(const Point3m& point, ClosestPointResult& hit,
+                                        vcg::Point3d& closest) const;
+        int CheckSign(ClosestPointResult& query_result, const Point3m& center, bool& is_valid) const;
         bool IsBoxValidBySignedDistance(Scalarm signed_distance, Scalarm circumsphere_radius) const;
         void MarkNodeRangeInvalid(const Point3i& min_node, const Point3i& max_node);
 

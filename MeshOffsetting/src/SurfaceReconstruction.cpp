@@ -1,4 +1,4 @@
-#include "SurfaceReconstruction.h"
+#include "Hollwing.h"
 #include "DualContouring.h"
 #include "OffsetReconstructionBackends.h"
 
@@ -8,40 +8,25 @@
 
 namespace meshoffsetting
 {
-	void SurfaceReconstruction::Reconstruct(
-		const NarrowBandSDF& field,
-		ReconstructType type,
-		CMeshO& output)
-	{
-		if (type == ReconstructType::DC)
-		{
-			DualContouring(field).Reconstruct(output);
-		}
-		else
-		{
-			//MC
-		}
-	}
-
-	void SurfaceReconstruction::Reconstruct(const CMeshO& input, Scalarm offset, int gridNodeCount,
-		OffsetReconstructionMethod method, CMeshO& output)
+	void Hollowing::ExtractOffsetSurface(const CMeshO& input, Scalarm offset, int gridNodeCount, CMeshO& output,
+		IsosurfaceExtractionMethod method)
 	{
 		if (input.fn == 0 || gridNodeCount <= 3 || !std::isfinite(offset))
 			throw std::invalid_argument("Offset reconstruction requires triangles, a finite offset and at least four grid nodes");
 
-		if (method != OffsetReconstructionMethod::PaperDC && method != OffsetReconstructionMethod::OpenVDB)
+		if (method != IsosurfaceExtractionMethod::DualContouring && method != IsosurfaceExtractionMethod::SurfaceNets)
 			throw std::invalid_argument("Unknown offset reconstruction method");
 
 		constexpr int blockWidth = 8;
 		const NarrowBandSDF field(input, offset, gridNodeCount, blockWidth);
-		if (method == OffsetReconstructionMethod::PaperDC)
+		if (method == IsosurfaceExtractionMethod::DualContouring)
 		{
 			CMeshO result;
-			Reconstruct(field, ReconstructType::DC, result);
+			DualContouring(field).Reconstruct(result);
 			output = std::move(result);
 			return;
 		}
 
-		output = detail::ReconstructOpenVDB(field);
+		output = detail::ReconstructSurfaceNets(field);
 	}
 }

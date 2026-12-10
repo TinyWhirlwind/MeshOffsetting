@@ -1,9 +1,13 @@
 #include "CMeshO.h"
 #include "Tolerance.h"
 #include "NarrowBandSDF.h"
+#include <vcg/space/distance3.h>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 
 namespace meshoffsetting
@@ -186,10 +190,71 @@ namespace meshoffsetting
         }
     }
 
-    int NarrowBandSDF::CheckSign(const ClosestPointResult& query_result, const Point3m& center, bool& is_valid) const
+    bool NarrowBandSDF::RefineFoldEdgeClosestPoint(const Point3m& point, ClosestPointResult& hit,
+                                                   vcg::Point3d& closest) const
+    {
+        int edge;
+        switch (hit.feature)
+        {
+        case ClosestFeature::EdgeAB: edge = 0; break;
+        case ClosestFeature::EdgeBC: edge = 1; break;
+        case ClosestFeature::EdgeCA: edge = 2; break;
+        default: return false;
+        }
+
+        const CFaceO& face = _mesh.face[hit.faceId];
+        const CFaceO* adjacent = face.cFFp(edge);
+        if (!adjacent || adjacent == &face || adjacent->IsD() || face.cN() * adjacent->cN() >= 0)
+            return false;
+
+        // Near a sharp fold, float closest-point results can land on the edge
+        // even though the nearest point lies just inside one of the two faces.
+        const auto query = vcg::Point3d::Construct(point);
+        double best_distance = std::numeric_limits<double>::infinity();
+        for (const CFaceO* candidate : {&face, adjacent})
+        {
+            const auto a = vcg::Point3d::Construct(candidate->cP(0));
+            const auto b = vcg::Point3d::Construct(candidate->cP(1));
+            const auto c = vcg::Point3d::Construct(candidate->cP(2));
+            const auto ab = b - a;
+            const auto ac = c - a;
+            const auto normal = ab ^ ac;
+            const double area_squared = normal.SquaredNorm();
+            if (!(area_squared > 0))
+                continue;
+
+            const vcg::Triangle3<double> triangle(a, b, c);
+            vcg::Point3d nearest;
+            double distance;
+            vcg::TrianglePointDistance(triangle, query, distance, nearest);
+            if (!(distance < best_distance))
+                continue;
+
+            const auto ap = nearest - a;
+            const double weight_b = ((ap ^ ac) * normal) / area_squared;
+            const double weight_c = ((ab ^ ap) * normal) / area_squared;
+            const double weight_a = 1.0 - weight_b - weight_c;
+            constexpr double tolerance = kScalarTolerance;
+            const unsigned int boundary = (weight_a <= tolerance ? 1u : 0u) |
+                (weight_b <= tolerance ? 2u : 0u) | (weight_c <= tolerance ? 4u : 0u);
+            constexpr std::array features{ClosestFeature::Face, ClosestFeature::EdgeBC,
+                ClosestFeature::EdgeCA, ClosestFeature::VertexC, ClosestFeature::EdgeAB,
+                ClosestFeature::VertexB, ClosestFeature::VertexA, ClosestFeature::Unknown};
+            if (features[boundary] == ClosestFeature::Unknown)
+                continue;
+
+            best_distance = distance;
+            closest = nearest;
+            hit = {static_cast<int>(vcg::tri::Index(_mesh, candidate)), Point3m::Construct(nearest),
+                static_cast<Scalarm>(distance), static_cast<Scalarm>(distance * distance), features[boundary]};
+        }
+        return std::isfinite(best_distance);
+    }
+
+    int NarrowBandSDF::CheckSign(ClosestPointResult& query_result, const Point3m& center, bool& is_valid) const
     {
         is_valid = true;
-        if (query_result.faceId < 0)
+        if (query_result.faceId < 0 || static_cast<std::size_t>(query_result.faceId) >= _mesh.face.size())
         {
             is_valid = false;
             return 0;
@@ -203,10 +268,14 @@ namespace meshoffsetting
 
         //Angle-weighted pseudonormal
         //根据查询点到网格的最近点，根据最近点的位置（点、边、面），采用三种法向，判断查询点在模型内部还是外部
+        vcg::Point3d refined_closest;
+        const bool refined = RefineFoldEdgeClosestPoint(center, query_result, refined_closest);
         Point3m normal;
         is_valid = TryGetClosestPseudoNormal(query_result, normal);
         if (!is_valid)
             return 0;
+        if (refined)
+            return (vcg::Point3d::Construct(center) - refined_closest) * vcg::Point3d::Construct(normal) > 0 ? 1 : -1;
         return (center - query_result.closest_point) * normal > 0 ? 1 : -1;
     }
 

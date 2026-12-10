@@ -67,8 +67,10 @@ namespace meshoffsetting
 
 	public:
 		void Build();
-		void Reconstruct(CMeshO& output, VertexPlacement placement = VertexPlacement::Qef,
+		void ReconstructDualContouring(CMeshO& output, VertexPlacement placement = VertexPlacement::Qef,
 			PolygonMesh* polygons = nullptr) const;
+		CMeshO ReconstructSurfaceNets();
+
 		static void ReconstructFromIntersections(const NarrowBandSDF& field,
 			const std::vector<EdgeIntersection>& intersections, CMeshO& output,
 			VertexPlacement placement, PolygonMesh* polygons = nullptr);

@@ -517,12 +517,44 @@ namespace meshoffsetting
         return _intersections;
     }
 
-    void DualContouring::Reconstruct(CMeshO& output, VertexPlacement placement, PolygonMesh* polygons) const
+    void DualContouring::ReconstructDualContouring(CMeshO& output, VertexPlacement placement, PolygonMesh* polygons) const
     {
         if (_failedIntersections != 0)
             throw std::runtime_error("DualContouring could not resolve " +
                 std::to_string(_failedIntersections) + " grid edge intersections");
         ReconstructFromIntersections(_nsdf, _intersections, output, placement, polygons);
+    }
+
+    CMeshO DualContouring::ReconstructSurfaceNets()
+    {
+        std::vector<DualContouring::EdgeIntersection> intersections;
+        {
+            const auto edges = DualContouring::CollectIntersectedEdges(_nsdf);
+            intersections.resize(edges.size());
+            constexpr std::ptrdiff_t parallelEdgeThreshold = 16384;
+            const auto edgeCount = static_cast<std::ptrdiff_t>(edges.size());
+#pragma omp parallel for if(edgeCount >= parallelEdgeThreshold) schedule(static)
+            for (std::ptrdiff_t i = 0; i < edgeCount; ++i)
+            {
+                const auto& edge = edges[i];
+                Point3i end = edge.start;
+                ++end[edge.axis];
+                Point3m point = _nsdf.GridNodePosition(edge.start);
+                const auto endPoint = _nsdf.GridNodePosition(end);
+
+                // Edge values are already relative to the requested isovalue.
+                const double d0 = edge.d0;
+                const double t = d0 / (d0 - edge.d1);
+                point[edge.axis] = static_cast<Scalarm>(std::lerp(
+                    static_cast<double>(point[edge.axis]), static_cast<double>(endPoint[edge.axis]), t));
+                intersections[i] = { edge.start, edge.axis, point, {0, 0, 0}, edge.d0 < 0 };
+            }
+        }
+
+        CMeshO output;
+        DualContouring::ReconstructFromIntersections(_nsdf, intersections, output,
+            DualContouring::VertexPlacement::EdgeMean);
+        return output;
     }
 
     void DualContouring::ReconstructFromIntersections(const NarrowBandSDF& field,
@@ -914,9 +946,9 @@ namespace meshoffsetting
             });
         if (!usedClosestPoints)
         {
-            field.ForEachStoredNodeDistance([&](const Point3i& start, Scalarm distance)
+            field.ForEachIntersectedEdge([&](const Point3i& start, int axis, Scalarm d0, Scalarm d1)
             {
-                collectFromNode(start, distance, nullptr);
+                edges.push_back({start, axis, d0, d1});
             });
         }
 

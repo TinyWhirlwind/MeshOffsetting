@@ -12,8 +12,7 @@ set(MESHOFFSET_SOURCES
 	MeshOffsetting/src/SSVH.cpp
 	MeshOffsetting/src/FCPWClosestPointQuery.cpp
 	MeshOffsetting/src/DualContouring.cpp
-	MeshOffsetting/src/SurfaceReconstruction.cpp
-	MeshOffsetting/src/OpenVDBReconstruction.cpp
+	MeshOffsetting/src/Hollowing.cpp
 	MeshOffsetting/src/CMeshO.cpp
 	MeshOffsetting/src/UniformGrid.cpp
 	MeshOffsetting/src/NarrowBandSDF.cpp
@@ -24,8 +23,7 @@ set(MESHOFFSET_HEADERS
 	MeshOffsetting/include/SSVH.h
 	MeshOffsetting/include/FCPWClosestPointQuery.h
 	MeshOffsetting/include/DualContouring.h
-	MeshOffsetting/include/SurfaceReconstruction.h
-	MeshOffsetting/src/OffsetReconstructionBackends.h
+	MeshOffsetting/include/Hollowing.h
 	MeshOffsetting/include/base_type.h
 	MeshOffsetting/include/CMeshO.h
 	MeshOffsetting/include/Tolerance.h
@@ -195,8 +193,8 @@ if(NOT TARGET OpenVDB::openvdb)
 		get_filename_component(mesh_offset_openvdb_prefix
 			"${MESHOFFSET_OPENVDB_MODULE_DIR}/../../.." ABSOLUTE)
 		list(PREPEND CMAKE_PREFIX_PATH "${mesh_offset_openvdb_prefix}")
+		find_package(OpenVDB MODULE QUIET COMPONENTS openvdb)
 	endif()
-	find_package(OpenVDB MODULE REQUIRED COMPONENTS openvdb)
 endif()
 
 target_link_libraries(MeshOffset
@@ -216,10 +214,10 @@ endif()
 set(CGAL_DISABLE_GMP ON)
 find_package(CGAL 6.2 CONFIG QUIET
 	HINTS "${CMAKE_CURRENT_SOURCE_DIR}/out/reconstruction-deps/CGAL-6.2.1")
-if(CGAL_FOUND)
-	if(NOT TARGET TBB::tbb)
-		find_package(TBB REQUIRED COMPONENTS tbb)
-	endif()
+if(CGAL_FOUND AND NOT TARGET TBB::tbb)
+	find_package(TBB QUIET COMPONENTS tbb)
+endif()
+if(CGAL_FOUND AND TARGET TBB::tbb)
 	add_library(meshoffset_cgal_dc STATIC MeshOffsetting/src/CGALReconstruction.cpp)
 	target_compile_features(meshoffset_cgal_dc PRIVATE cxx_std_20)
 	target_include_directories(meshoffset_cgal_dc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/MeshOffsetting/include")
@@ -230,6 +228,8 @@ if(CGAL_FOUND)
 	endif()
 	target_compile_definitions(MeshOffset PRIVATE MESHOFFSET_HAS_CGAL_DC)
 	target_link_libraries(MeshOffset PRIVATE meshoffset_cgal_dc)
+elseif(CGAL_FOUND)
+	message(STATUS "TBB not found; skipping the optional CGAL DC backend.")
 else()
 	message(STATUS "CGAL DC is unavailable. Set CGAL_DIR to CGAL 6.2 or newer to enable it.")
 endif()
@@ -266,5 +266,10 @@ function(meshoffset_copy_openvdb_runtime target)
 	endif()
 endfunction()
 
-add_subdirectory(Hollowing)
-set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Hollowing)
+if(TARGET OpenVDB::openvdb)
+	add_subdirectory(Hollowing)
+	set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Hollowing)
+else()
+	message(STATUS "OpenVDB not found; building MeshOffset without Hollowing.")
+	set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT MeshOffset)
+endif()
