@@ -34,7 +34,7 @@ int main()
     /*hc.min_thickness = 1.f;
     hc.quality = 0.5f;
     hc.closing_distance = 2.0f;*/
-    hc.min_thickness = 0.1f;
+    hc.min_thickness = 0.2f;
     hc.quality = 0.0f;
     hc.closing_distance = 0.f;
 

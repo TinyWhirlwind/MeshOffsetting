@@ -11,7 +11,9 @@ set(MESHOFFSET_SOURCES
 	MeshOffsetting/main.cpp
 	MeshOffsetting/src/SSVH.cpp
 	MeshOffsetting/src/FCPWClosestPointQuery.cpp
+	MeshOffsetting/src/IsosurfaceExtraction.cpp
 	MeshOffsetting/src/DualContouring.cpp
+	MeshOffsetting/src/SurfaceNets.cpp
 	MeshOffsetting/src/Hollowing.cpp
 	MeshOffsetting/src/CMeshO.cpp
 	MeshOffsetting/src/UniformGrid.cpp
@@ -22,7 +24,8 @@ set(MESHOFFSET_SOURCES
 set(MESHOFFSET_HEADERS
 	MeshOffsetting/include/SSVH.h
 	MeshOffsetting/include/FCPWClosestPointQuery.h
-	MeshOffsetting/include/DualContouring.h
+	MeshOffsetting/include/IsosurfaceExtraction.h
+	MeshOffsetting/src/IsosurfaceExtractionDetail.h
 	MeshOffsetting/include/Hollowing.h
 	MeshOffsetting/include/base_type.h
 	MeshOffsetting/include/CMeshO.h
@@ -164,6 +167,18 @@ FetchContent_MakeAvailable(meshoffset_fcpw_dependency)
 target_sources(MeshOffset PRIVATE "${VCGLIB_PLY_SOURCE}")
 source_group("Third Party" FILES "${VCGLIB_PLY_SOURCE}")
 
+if(MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64")
+	find_program(MESHOFFSET_VCPKG_EXECUTABLE NAMES vcpkg
+		HINTS "$ENV{VCPKG_ROOT}" "D:/vcpkg")
+	set(mesh_offset_vcpkg_prefix "${CMAKE_BINARY_DIR}/vcpkg-installed/x64-windows")
+	list(APPEND mesh_offset_vcpkg_prefixes "${mesh_offset_vcpkg_prefix}")
+	if(MESHOFFSET_VCPKG_EXECUTABLE)
+		get_filename_component(mesh_offset_vcpkg_root "${MESHOFFSET_VCPKG_EXECUTABLE}" DIRECTORY)
+		list(APPEND mesh_offset_vcpkg_prefixes "${mesh_offset_vcpkg_root}/installed/x64-windows")
+	endif()
+	list(APPEND CMAKE_PREFIX_PATH ${mesh_offset_vcpkg_prefixes})
+endif()
+
 set(mesh_offset_local_deps
 	"${CMAKE_CURRENT_SOURCE_DIR}/out/slice-deps"
 	"${CMAKE_CURRENT_SOURCE_DIR}/build/slice-deps"
@@ -185,13 +200,18 @@ if(NOT TARGET OpenVDB::openvdb)
 	find_path(MESHOFFSET_OPENVDB_MODULE_DIR
 		NAMES FindOpenVDB.cmake
 		HINTS "${OpenVDB_ROOT}" ENV OpenVDB_ROOT
-		PATHS ${mesh_offset_local_deps}
-		PATH_SUFFIXES lib/cmake/OpenVDB lib64/cmake/OpenVDB
+		PATHS ${mesh_offset_local_deps} ${mesh_offset_vcpkg_prefixes}
+		PATH_SUFFIXES lib/cmake/OpenVDB lib64/cmake/OpenVDB share/openvdb
 	)
 	if(MESHOFFSET_OPENVDB_MODULE_DIR)
 		list(PREPEND CMAKE_MODULE_PATH "${MESHOFFSET_OPENVDB_MODULE_DIR}")
-		get_filename_component(mesh_offset_openvdb_prefix
-			"${MESHOFFSET_OPENVDB_MODULE_DIR}/../../.." ABSOLUTE)
+		if(MESHOFFSET_OPENVDB_MODULE_DIR MATCHES "/share/openvdb$")
+			get_filename_component(mesh_offset_openvdb_prefix
+				"${MESHOFFSET_OPENVDB_MODULE_DIR}/../.." ABSOLUTE)
+		else()
+			get_filename_component(mesh_offset_openvdb_prefix
+				"${MESHOFFSET_OPENVDB_MODULE_DIR}/../../.." ABSOLUTE)
+		endif()
 		list(PREPEND CMAKE_PREFIX_PATH "${mesh_offset_openvdb_prefix}")
 		find_package(OpenVDB MODULE QUIET COMPONENTS openvdb)
 	endif()
@@ -243,6 +263,17 @@ if(OpenMP_CXX_FOUND)
 endif()
 
 function(meshoffset_copy_openvdb_runtime target)
+	foreach(prefix IN LISTS mesh_offset_vcpkg_prefixes)
+		if((OpenVDB_DIR STREQUAL "${prefix}/share/openvdb" OR
+			MESHOFFSET_OPENVDB_MODULE_DIR STREQUAL "${prefix}/share/openvdb") AND
+			EXISTS "${prefix}/bin/openvdb.dll")
+			set(runtime_dir "$<IF:$<CONFIG:Debug>,${prefix}/debug/bin,${prefix}/bin>")
+			add_custom_command(TARGET ${target} POST_BUILD
+				COMMAND "${CMAKE_COMMAND}" -E copy_directory "${runtime_dir}" "$<TARGET_FILE_DIR:${target}>"
+				VERBATIM)
+			return()
+		endif()
+	endforeach()
 	if(NOT WIN32 OR NOT OpenVDB_openvdb_LIBRARY OR NOT Tbb_tbb_LIBRARY_RELEASE)
 		return()
 	endif()
@@ -266,10 +297,10 @@ function(meshoffset_copy_openvdb_runtime target)
 	endif()
 endfunction()
 
+add_subdirectory(Hollowing)
 if(TARGET OpenVDB::openvdb)
-	add_subdirectory(Hollowing)
 	set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Hollowing)
 else()
-	message(STATUS "OpenVDB not found; building MeshOffset without Hollowing.")
+	message(STATUS "Hollowing.exe requires OpenVDB. The Hollowing project is excluded from the default build.")
 	set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT MeshOffset)
 endif()

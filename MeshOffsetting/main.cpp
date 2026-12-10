@@ -41,7 +41,7 @@ int main()
     {
         std::cout << "No self-intersections found." << std::endl;
     }*/
-    Scalarm offset_dis = -0.1;
+    Scalarm offset_dis = -0.2;
     Scalarm layer_thickness = 0.02;
     int n_layer = std::ceil((mesh.bbox.max.Z() - mesh.bbox.min.Z()) / layer_thickness);
     Point3m width = mesh.bbox.max - mesh.bbox.min;
@@ -80,7 +80,7 @@ int main()
     std::cout << "grid_cells_per_mm: " << 1.0 / average_cell_width << "\n";
     std::cout << "average_cell_width: " << average_cell_width << "\n";
     std::cout << "grid_node_count: " << grid_node_count << "\n";
-    Hollowing::ExtractOffsetSurface(mesh, offset_dis, grid_node_count, point_cloud);
+    Hollowing::ExtractOffsetSurface(mesh, offset_dis, grid_node_count, point_cloud, IsosurfaceExtractionMethod::SurfaceNets);
     //std::vector<DualContouring::EdgeIntersection> result = dc.GetIntersections();
     auto end_time = std::chrono::steady_clock::now();
     std::chrono::duration<double> elapsed_time = end_time - start_time;

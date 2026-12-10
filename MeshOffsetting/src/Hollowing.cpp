@@ -1,9 +1,8 @@
 #include "Hollowing.h"
-#include "DualContouring.h"
+#include "IsosurfaceExtraction.h"
 
 #include <cmath>
 #include <stdexcept>
-#include <utility>
 
 namespace meshoffsetting
 {
@@ -18,14 +17,10 @@ namespace meshoffsetting
 
 		constexpr int blockWidth = 8;
 		const NarrowBandSDF field(input, offset, gridNodeCount, blockWidth);
+		const IsosurfaceExtraction extraction(field);
 		if (method == IsosurfaceExtractionMethod::DualContouring)
-		{
-			CMeshO result;
-			DualContouring(field).ReconstructDualContouring(result);
-			output = std::move(result);
-			return;
-		}
-
-		DualContouring(field).ReconstructSurfaceNets();
+			extraction.ReconstructDualContouring(output);
+		else
+			extraction.ReconstructSurfaceNets(output);
 	}
 }
