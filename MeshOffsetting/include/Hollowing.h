@@ -5,8 +5,8 @@
  * @brief
  *
  */
-#ifndef MESH_SURFACE_CONSTRUCTION_H
-#define MESH_SURFACE_CONSTRUCTION_H
+#ifndef MESH_HOLLOWING_H
+#define MESH_HOLLOWING_H
 #include "NarrowBandSDF.h"
 namespace meshoffsetting
 {

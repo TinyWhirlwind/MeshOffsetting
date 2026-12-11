@@ -1,4 +1,5 @@
 #include "FCPWClosestPointQuery.h"
+#include "CMeshO.h"
 
 #include <fcpw/fcpw.h>
 

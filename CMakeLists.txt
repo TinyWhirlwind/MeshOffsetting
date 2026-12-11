@@ -25,7 +25,7 @@ set(MESHOFFSET_HEADERS
 	MeshOffsetting/include/SSVH.h
 	MeshOffsetting/include/FCPWClosestPointQuery.h
 	MeshOffsetting/include/IsosurfaceExtraction.h
-	MeshOffsetting/src/IsosurfaceExtractionDetail.h
+	MeshOffsetting/include/IsosurfaceExtractionDetail.h
 	MeshOffsetting/include/Hollowing.h
 	MeshOffsetting/include/base_type.h
 	MeshOffsetting/include/CMeshO.h
@@ -33,6 +33,7 @@ set(MESHOFFSET_HEADERS
 	MeshOffsetting/include/UniformGrid.h
 	MeshOffsetting/include/NarrowBandSDF.h
 	MeshOffsetting/include/SlicerSDF.h
+	MeshOffsetting/include/GridEdgeTriangleIntersection.h
 	MeshOffsetting/FCPW/FCPWPointTriangleDistance.h
 )
 

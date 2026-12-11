@@ -41,7 +41,7 @@ int main()
     {
         std::cout << "No self-intersections found." << std::endl;
     }*/
-    Scalarm offset_dis = -0.2;
+    Scalarm offset_dis = -0.5;
     Scalarm layer_thickness = 0.02;
     int n_layer = std::ceil((mesh.bbox.max.Z() - mesh.bbox.min.Z()) / layer_thickness);
     Point3m width = mesh.bbox.max - mesh.bbox.min;

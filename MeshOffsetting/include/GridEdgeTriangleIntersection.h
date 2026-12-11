@@ -1,6 +1,7 @@
 #pragma once
 
-#include "SSVH.h"
+#include "FCPWClosestPointQuery.h"
+#include "CMeshO.h"
 
 #include <algorithm>
 #include <array>

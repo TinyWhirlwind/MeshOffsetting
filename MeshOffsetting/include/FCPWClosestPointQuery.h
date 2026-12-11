@@ -7,12 +7,36 @@
 #ifndef MESHOFFSETTING_FCPW_CLOSEST_POINT_QUERY_H
 #define MESHOFFSETTING_FCPW_CLOSEST_POINT_QUERY_H
 
-#include "SSVH.h"
+#include "base_type.h"
 
+class CMeshO;
+
+#include <limits>
 #include <memory>
 
 namespace meshoffsetting
 {
+    enum class ClosestFeature
+    {
+        VertexA = 0,
+        VertexB,
+        VertexC,
+        Face,
+        EdgeAB,
+        EdgeBC,
+        EdgeCA,
+        Unknown,
+    };
+
+    struct ClosestPointResult
+    {
+        int faceId = -1;
+        Point3m closest_point;
+        Scalarm unsigned_distance = std::numeric_limits<Scalarm>::max();
+        Scalarm unsigned_distance_squared = std::numeric_limits<Scalarm>::max();
+        ClosestFeature feature = ClosestFeature::Unknown;
+    };
+
     class FCPWClosestPointQuery
     {
     public:

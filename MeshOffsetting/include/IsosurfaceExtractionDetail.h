@@ -1,14 +1,19 @@
-#pragma once
-
+/**
+ * @file IsosurfaceExtractionImpl.h
+ * @author zhangpingping
+ * @date 2026-12-10
+ * @brief
+ *
+ */
+#ifndef MESH_ISOSURFACE_EXTRACTION_IMPL_H
+#define MESH_ISOSURFACE_EXTRACTION_IMPL_H
 #include "IsosurfaceExtraction.h"
 #include "base_type.h"
-
 #include <Eigen/Core>
 #include <array>
 #include <vector>
 
 class CMeshO;
-
 namespace meshoffsetting
 {
     class NarrowBandSDF;
@@ -83,3 +88,4 @@ namespace meshoffsetting
         const NarrowBandSDF& field;
     };
 }
+#endif

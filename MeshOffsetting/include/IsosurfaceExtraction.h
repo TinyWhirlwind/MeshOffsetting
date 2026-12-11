@@ -1,14 +1,18 @@
-#pragma once
-
+/**
+ * @file IsosurfaceExtraction.h
+ * @author zhangpingping
+ * @date 2026-12-10
+ * @brief
+ *
+ */
+#ifndef MESH_ISOSURFACE_EXTRACTION_H
+#define MESH_ISOSURFACE_EXTRACTION_H
 #include <memory>
-
 class CMeshO;
-
 namespace meshoffsetting
 {
     class NarrowBandSDF;
     struct IsosurfaceExtractionImpl;
-
     class IsosurfaceExtraction
     {
     public:
@@ -25,3 +29,4 @@ namespace meshoffsetting
         std::unique_ptr<IsosurfaceExtractionImpl> _impl;
     };
 }
+#endif
